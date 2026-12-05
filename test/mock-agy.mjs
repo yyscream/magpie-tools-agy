@@ -1,0 +1,569 @@
+#!/usr/bin/env node
+/**
+ * 高保真模拟官方 `agy` CLI，用于零依赖单元测试，不消耗任何真实额度也不触发网络请求。
+ */
+import crypto from "node:crypto";
+import fs from "node:fs";
+
+const argv = process.argv.slice(2);
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function parseArgs(args) {
+  const flags = {
+    addDir: [],
+    sandbox: false,
+    continue: false,
+    disableSlashCommands: false,
+    dangerouslySkipPermissions: false,
+  };
+  const positional = [];
+
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i];
+    const next = () => args[++i];
+    switch (a) {
+      case "--version":
+        flags.version = true;
+        break;
+      case "-p":
+      case "--print":
+      case "--prompt":
+        flags.print = next();
+        break;
+      case "--output-format":
+        flags.outputFormat = next();
+        break;
+      case "--input-format":
+        flags.inputFormat = next();
+        break;
+      case "--conversation":
+      case "-r":
+      case "--resume":
+        flags.conversation = next();
+        break;
+      case "--continue":
+      case "-c":
+        flags.continue = true;
+        break;
+      case "--model":
+        flags.model = next();
+        break;
+      case "--effort":
+        flags.effort = next();
+        break;
+      case "--agent":
+        flags.agent = next();
+        break;
+      case "--mode":
+        flags.mode = next();
+        break;
+      case "--add-dir":
+        flags.addDir.push(next());
+        break;
+      case "--sandbox":
+        flags.sandbox = true;
+        break;
+      case "--json-schema":
+        flags.jsonSchema = next();
+        break;
+      case "--disable-slash-commands":
+        flags.disableSlashCommands = true;
+        break;
+      case "--print-timeout":
+        flags.printTimeout = next();
+        break;
+      case "--dangerously-skip-permissions":
+        flags.dangerouslySkipPermissions = true;
+        break;
+      case "--limit":
+        flags.limit = next();
+        break;
+      case "--sort":
+        flags.sort = next();
+        break;
+      case "--json":
+        flags.json = true;
+        break;
+      default:
+        positional.push(a);
+        break;
+    }
+  }
+  return { flags, positional };
+}
+
+function parseSchema(schemaStr) {
+  if (!schemaStr) return null;
+  if (schemaStr.startsWith("{")) {
+    return JSON.parse(schemaStr);
+  }
+  if (fs.existsSync(schemaStr)) {
+    return JSON.parse(fs.readFileSync(schemaStr, "utf8"));
+  }
+  return { type: schemaStr };
+}
+
+function buildStructuredOutput(schema, flags) {
+  if (!schema || typeof schema !== "object") return undefined;
+  const props = schema.properties || {};
+  if ("filesToTouch" in props && "steps" in props) {
+    return {
+      summary: `Mock read-only plan (mode=${flags.mode}, sandbox=${flags.sandbox})`,
+      assumptions: ["Repository uses Node.js >= 20 ESM"],
+      risks: [{ severity: "low", description: "Edge case input", mitigation: "Add unit test" }],
+      filesToTouch: [{ path: "lib/example.mjs", action: "modify", reason: "Implement feature" }],
+      steps: [
+        {
+          id: "S1",
+          title: "Update core logic",
+          description: "Apply validated changes",
+          files: ["lib/example.mjs"],
+          verification: "npm test",
+        },
+      ],
+      verificationPlan: ["npm test"],
+      openQuestions: [],
+    };
+  }
+  if ("overallVerdict" in props && "findings" in props && "counts" in props) {
+    return {
+      summary: `Mock P0/P1/P2 review (mode=${flags.mode}, sandbox=${flags.sandbox})`,
+      overallVerdict: "request_changes",
+      counts: { p0: 1, p1: 1, p2: 0 },
+      findings: [
+        {
+          severity: "P0",
+          category: "security",
+          title: "Unvalidated shell invocation",
+          file: "src/run.js",
+          line: 42,
+          description: "Passing user input through shell=true allows injection.",
+          impact: "Arbitrary command execution",
+          suggestion: "Use spawn with shell: false and argument arrays.",
+        },
+        {
+          severity: "P1",
+          category: "concurrency",
+          title: "Missing slot release on error",
+          file: "src/pool.js",
+          line: 18,
+          description: "Limiter slot leaks if callback throws synchronously.",
+          impact: "Deadlock under load",
+          suggestion: "Release inside finally block.",
+        },
+      ],
+      positiveNotes: ["Clear modular separation"],
+      testingGaps: ["Add timeout cancellation test"],
+    };
+  }
+  return { ok: true, echoedFlags: flags };
+}
+
+async function handleStreamSession(flags) {
+  const convId = flags.conversation || `conv-stream-${crypto.randomBytes(4).toString("hex")}`;
+  const initPayload = {
+    event: "init",
+    conversation_id: convId,
+    init: {
+      cwd: process.cwd(),
+      tools: ["read_file", "run_command", "grep_search"],
+      permission_mode: flags.dangerouslySkipPermissions ? "always-proceed" : "request-review",
+      ...(flags.model ? { model: flags.model } : {}),
+      ...(flags.agent ? { agent: flags.agent } : {}),
+    },
+  };
+  process.stdout.write(`${JSON.stringify(initPayload)}\n`);
+
+  let buffer = "";
+  let turns = 0;
+  let totalTokens = 0;
+  const history = [];
+
+  process.stdin.setEncoding("utf8");
+  for await (const chunk of process.stdin) {
+    buffer += chunk;
+    let idx;
+    while ((idx = buffer.indexOf("\n")) !== -1) {
+      const line = buffer.slice(0, idx).trim();
+      buffer = buffer.slice(idx + 1);
+      if (!line) continue;
+
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        process.stdout.write(
+          `${JSON.stringify({
+            event: "result",
+            result: {
+              conversation_id: convId,
+              status: "ERROR",
+              response: "",
+              error: "invalid JSON line",
+              duration_seconds: 0,
+              num_turns: turns,
+              usage: { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: totalTokens },
+            },
+          })}\n`
+        );
+        process.exit(1);
+      }
+
+      if (msg.event !== "user") {
+        process.stderr.write(`warning: ignoring unsupported stream input message event "${msg.event}"\n`);
+        continue;
+      }
+
+      const content =
+        typeof msg.message?.content === "string"
+          ? msg.message.content
+          : Array.isArray(msg.message?.content)
+            ? msg.message.content.map((b) => b.text || "").join("")
+            : "";
+
+      if (content.trim().startsWith("/model") || content.trim().startsWith("/usage")) {
+        process.stdout.write(
+          `${JSON.stringify({
+            event: "result",
+            result: {
+              conversation_id: convId,
+              status: "ERROR",
+              response: "",
+              error: `${content.trim()} is answered by the CLI itself and is unavailable with --input-format stream-json`,
+              duration_seconds: 0,
+              num_turns: turns,
+              usage: { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: totalTokens },
+            },
+          })}\n`
+        );
+        process.exit(2);
+      }
+
+      const sleepMatch = content.match(/\[SLEEP:(\d+)\]/);
+      if (sleepMatch) {
+        await sleep(Number(sleepMatch[1]));
+      }
+
+      turns += 1;
+      history.push(content);
+      totalTokens += 120;
+
+      const reply = content.includes("[RECALL]")
+        ? `HISTORY:${history.slice(0, -1).join("|")}`
+        : `TURN_${turns}:${content}`;
+
+      const stepBase = (turns - 1) * 3;
+      process.stdout.write(
+        `${JSON.stringify({
+          event: "step_update",
+          step_update: {
+            conversation_id: convId,
+            step_index: stepBase,
+            state: "DONE",
+            step_type: "user_input",
+          },
+        })}\n`
+      );
+      process.stdout.write(
+        `${JSON.stringify({
+          event: "step_update",
+          step_update: {
+            conversation_id: convId,
+            step_index: stepBase + 1,
+            state: "ACTIVE",
+            step_type: "agent_response",
+            text_delta: reply.slice(0, 5),
+          },
+        })}\n`
+      );
+      process.stdout.write(
+        `${JSON.stringify({
+          event: "step_update",
+          step_update: {
+            conversation_id: convId,
+            step_index: stepBase + 1,
+            state: "DONE",
+            step_type: "agent_response",
+            text_delta: reply.slice(5),
+            duration_seconds: 0.05,
+          },
+        })}\n`
+      );
+      process.stdout.write(
+        `${JSON.stringify({
+          event: "result",
+          result: {
+            conversation_id: convId,
+            status: "SUCCESS",
+            response: reply,
+            duration_seconds: Number((turns * 0.08).toFixed(3)),
+            num_turns: turns,
+            usage: {
+              input_tokens: turns * 100,
+              output_tokens: turns * 20,
+              thinking_tokens: 0,
+              cache_read_tokens: turns > 1 ? 80 : 0,
+              total_tokens: totalTokens,
+            },
+          },
+        })}\n`
+      );
+    }
+  }
+  process.exit(0);
+}
+
+async function handleStreamPrint(flags) {
+  const prompt = flags.print || "";
+  const convId = flags.conversation || `conv-job-${crypto.randomBytes(4).toString("hex")}`;
+  const slow = prompt.includes("[SLOW_STREAM]");
+  const stepDelay = slow ? 120 : 15;
+
+  const emit = (obj) => process.stdout.write(`${JSON.stringify(obj)}\n`);
+
+  emit({
+    event: "init",
+    conversation_id: convId,
+    init: {
+      cwd: process.cwd(),
+      tools: ["read_file", "grep_search", "run_command"],
+      permission_mode: flags.dangerouslySkipPermissions ? "always-proceed" : "request-review",
+      ...(flags.model ? { model: flags.model } : {}),
+    },
+  });
+
+  await sleep(stepDelay);
+  emit({
+    event: "step_update",
+    step_update: {
+      conversation_id: convId,
+      step_index: 0,
+      state: "DONE",
+      step_type: "user_input",
+    },
+  });
+
+  await sleep(stepDelay);
+  emit({
+    event: "step_update",
+    step_update: {
+      conversation_id: convId,
+      step_index: 1,
+      state: "ACTIVE",
+      step_type: "tool",
+      tool_name: "read_file",
+    },
+  });
+
+  await sleep(stepDelay);
+  emit({
+    event: "step_update",
+    step_update: {
+      conversation_id: convId,
+      step_index: 1,
+      state: "DONE",
+      step_type: "tool",
+      tool_name: "read_file",
+      duration_seconds: 0.04,
+      tool_info: { name: "read_file", parameters: { Path: "README.md" }, output: "ok" },
+    },
+  });
+
+  if (prompt.includes("[VERY_SLOW]")) {
+    await sleep(10_000);
+  }
+
+  await sleep(stepDelay);
+  emit({
+    event: "step_update",
+    step_update: {
+      conversation_id: convId,
+      step_index: 2,
+      state: "ACTIVE",
+      step_type: "agent_response",
+      text_delta: "Step-1 ",
+    },
+  });
+
+  await sleep(stepDelay);
+  const fullText = prompt.includes("[BIG_OUTPUT]")
+    ? `STREAM_BIG:${"X".repeat(25_000)}:END`
+    : `Step-1 Done:${prompt}`;
+  emit({
+    event: "step_update",
+    step_update: {
+      conversation_id: convId,
+      step_index: 2,
+      state: "DONE",
+      step_type: "agent_response",
+      text_delta: fullText.slice(7),
+      duration_seconds: 0.12,
+      usage: { input_tokens: 400, output_tokens: 60, thinking_tokens: 10, cache_read_tokens: 0, total_tokens: 460 },
+    },
+  });
+
+  emit({
+    event: "result",
+    result: {
+      conversation_id: convId,
+      status: "SUCCESS",
+      response: fullText,
+      duration_seconds: 0.25,
+      num_turns: 1,
+      usage: { input_tokens: 400, output_tokens: 60, thinking_tokens: 10, cache_read_tokens: 0, total_tokens: 460 },
+    },
+  });
+}
+
+async function main() {
+  const { flags, positional } = parseArgs(argv);
+
+  if (flags.version) {
+    process.stdout.write("1.5.22-mock\n");
+    return;
+  }
+
+  const cmd = positional[0];
+  if (cmd === "models") {
+    process.stdout.write(
+      [
+        "Fetching available models...",
+        "gemini-4-neon-high\tGemini 4 Neon (High)",
+        "gemini-4-carbon-medium\tGemini 4 Carbon (Medium)",
+        "claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)",
+      ].join("\n") + "\n"
+    );
+    return;
+  }
+
+  if (cmd === "agents" || cmd === "agent") {
+    process.stdout.write(
+      ["architect\tRead-only system architect", "auditor\tSecurity code auditor"].join("\n") + "\n"
+    );
+    return;
+  }
+
+  if (cmd === "conversations" && positional[1] === "list") {
+    process.stdout.write(
+      [
+        "Saved conversations: 2 (total 3.2 MB)",
+        "",
+        "ID                                    SIZE    MODIFIED          STATUS  TITLE",
+        "11111111-2222-3333-4444-555555555555  2.1 MB  2026-12-05 20:00  idle    Refactor transport layer",
+        "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee  1.1 MB  2026-12-04 10:30  idle    Review concurrency limiter",
+        "",
+        `Showing 2 of 2 conversations (limit=${flags.limit ?? "20"}, sort=${flags.sort ?? "size"}).`,
+      ].join("\n") + "\n"
+    );
+    return;
+  }
+
+  if (cmd === "usage" || (flags.print === "/usage" && flags.outputFormat === "json")) {
+    const usagePayload = {
+      conversation_id: "",
+      status: "SUCCESS",
+      response: "Gemini Models\tWeekly Limit Remaining\t80%\t2026-12-10T00:00:00Z\n",
+      duration_seconds: 0,
+      num_turns: 0,
+      usage: { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 0 },
+      command: {
+        name: "usage",
+        data: {
+          description: "Mock usage quota windows",
+          groups: [
+            {
+              name: "Gemini Models",
+              buckets: [
+                { id: "gemini-weekly", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 0.8 },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    process.stdout.write(`${JSON.stringify(usagePayload)}\n`);
+    return;
+  }
+
+  if (flags.inputFormat === "stream-json") {
+    if (flags.outputFormat !== "stream-json") {
+      process.stderr.write("--input-format stream-json requires --output-format stream-json\n");
+      process.exit(2);
+    }
+    await handleStreamSession(flags);
+    return;
+  }
+
+  if (flags.print !== undefined && flags.outputFormat === "stream-json") {
+    await handleStreamPrint(flags);
+    return;
+  }
+
+  if (flags.print !== undefined) {
+    const prompt = flags.print;
+    const sleepMatch = prompt.match(/\[SLEEP:(\d+)\]/);
+    if (sleepMatch) {
+      await sleep(Number(sleepMatch[1]));
+    }
+
+    if (prompt.includes("[FAIL]")) {
+      const errEnvelope = {
+        conversation_id: "",
+        status: "ERROR",
+        response: "",
+        error: "mock failure requested",
+        duration_seconds: 0.01,
+        num_turns: 0,
+        usage: { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 0 },
+      };
+      process.stderr.write("mock failure diagnostic\n");
+      process.stdout.write(`${JSON.stringify(errEnvelope)}\n`);
+      process.exit(1);
+    }
+
+    const schema = parseSchema(flags.jsonSchema);
+    const structured = buildStructuredOutput(schema, flags);
+    let responseText;
+    if (prompt.includes("[BIG_OUTPUT]")) {
+      responseText = `HEAD_MARKER_${"A".repeat(25_000)}_TAIL_MARKER`;
+    } else if (structured) {
+      responseText = JSON.stringify(structured);
+    } else {
+      responseText = JSON.stringify({
+        prompt,
+        cwd: process.cwd(),
+        flags,
+      });
+    }
+
+    const convId = flags.conversation || (flags.continue ? "conv-continued-last" : `conv-${crypto.randomBytes(4).toString("hex")}`);
+    const envelope = {
+      conversation_id: convId,
+      status: "SUCCESS",
+      response: responseText,
+      duration_seconds: 0.12,
+      num_turns: flags.conversation || flags.continue ? 2 : 1,
+      ...(structured ? { structured_output: structured, json_schema: schema } : {}),
+      usage: {
+        input_tokens: 200,
+        output_tokens: 50,
+        thinking_tokens: 15,
+        cache_read_tokens: 100,
+        total_tokens: 250,
+      },
+    };
+    process.stdout.write(`${JSON.stringify(envelope)}\n`);
+    return;
+  }
+
+  process.stderr.write(`Unsupported mock agy invocation: ${argv.join(" ")}\n`);
+  process.exit(2);
+}
+
+main().catch((err) => {
+  process.stderr.write(`${err.stack || err}\n`);
+  process.exit(1);
+});

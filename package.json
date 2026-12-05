@@ -1,0 +1,69 @@
+{
+  "name": "magpie-tools-agy",
+  "version": "0.1.0",
+  "description": "Zero-dependency, ToS-compliant Magpie Tools plugin and standalone MCP stdio server exposing local official Antigravity CLI (agy) subagent and brain capabilities.",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./mcp": "./bin/mcp-stdio.mjs"
+  },
+  "bin": {
+    "magpie-tools-agy-mcp": "./bin/mcp-stdio.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "license": "MIT",
+  "author": "yyscream",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yyscream/magpie-tools-agy.git"
+  },
+  "homepage": "https://github.com/yyscream/magpie-tools-agy#readme",
+  "bugs": {
+    "url": "https://github.com/yyscream/magpie-tools-agy/issues"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "magpie-tools",
+    "opencode-plugin",
+    "antigravity",
+    "agy",
+    "mcp",
+    "mcp-server",
+    "subagent"
+  ],
+  "magpie": {
+    "options": {
+      "agyBin": "agy",
+      "defaultCwd": "",
+      "defaultModel": "",
+      "defaultEffort": "",
+      "defaultAgent": "",
+      "defaultSandbox": true,
+      "allowDangerousSkipPermissions": false,
+      "maxConcurrentRuns": 2,
+      "maxSessions": 3,
+      "sessionIdleTimeoutMs": 600000,
+      "maxJobs": 8,
+      "jobRetentionMs": 1800000,
+      "maxOutputChars": 32000,
+      "defaultPrintTimeout": "10m",
+      "logDir": ""
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "mcp": "node ./bin/mcp-stdio.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "bin/",
+    "lib/",
+    "rules/",
+    "README.md",
+    "LICENSE"
+  ]
+}

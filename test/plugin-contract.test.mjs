@@ -1,0 +1,61 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, "..");
+
+const EXPECTED_TOOLS = [
+  "run",
+  "continue",
+  "plan",
+  "review",
+  "session_open",
+  "session_send",
+  "session_close",
+  "job_start",
+  "job_poll",
+  "job_cancel",
+  "discover",
+  "status",
+];
+
+test("Magpie 插件契约：零外部依赖且 package.json 符合规范", () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+  assert.equal(pkg.name, "magpie-tools-agy");
+  assert.equal(pkg.type, "module");
+  assert.equal(pkg.main, "./index.mjs");
+  assert.equal(pkg.license, "MIT");
+  assert.equal(Object.keys(pkg.dependencies ?? {}).length, 0);
+  assert.equal(Object.keys(pkg.devDependencies ?? {}).length, 0);
+  assert.equal(pkg.bin["magpie-tools-agy-mcp"], "./bin/mcp-stdio.mjs");
+});
+
+test("Magpie 插件契约：index.mjs 只导出一个 async 插件函数并注册全部 12 个工具", async () => {
+  const mod = await import(new URL("../index.mjs", import.meta.url));
+  const exportKeys = Object.keys(mod);
+  assert.deepEqual(exportKeys, ["AgyTools"], "index.mjs must export ONLY ONE plugin function");
+
+  const pluginFn = mod.AgyTools;
+  assert.equal(typeof pluginFn, "function");
+  assert.equal(pluginFn.constructor.name, "AsyncFunction");
+
+  const hooks = await pluginFn({ directory: ROOT }, { agyBin: path.join(__dirname, "mock-agy.mjs") });
+  assert.ok(hooks && typeof hooks === "object");
+  assert.equal(hooks.auth, undefined, "Tools-only plugin must not expose auth/provider proxy hooks");
+  assert.ok(hooks.tool && typeof hooks.tool === "object");
+
+  const toolNames = Object.keys(hooks.tool);
+  assert.equal(toolNames.length, 12);
+  assert.deepEqual(toolNames.sort(), [...EXPECTED_TOOLS].sort());
+
+  for (const [name, def] of Object.entries(hooks.tool)) {
+    assert.match(name, /^[A-Za-z0-9_-]{1,48}$/);
+    assert.equal(typeof def.description, "string");
+    assert.ok(def.description.length > 20, `${name} description should be informative`);
+    assert.ok(def.args && typeof def.args === "object" && def.args.type === "object");
+    assert.equal(typeof def.execute, "function");
+  }
+});
