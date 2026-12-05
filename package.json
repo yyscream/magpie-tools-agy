@@ -1,6 +1,6 @@
 {
   "name": "magpie-tools-agy",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Zero-dependency, ToS-compliant Magpie Tools plugin and standalone MCP stdio server exposing local official Antigravity CLI (agy) subagent and brain capabilities.",
   "type": "module",
   "main": "./index.mjs",
@@ -36,6 +36,11 @@
     "subagent"
   ],
   "magpie": {
+    "name": "Antigravity CLI Tools (agy)",
+    "summary": {
+      "en": "Zero-dependency, ToS-compliant local agy CLI tools for read-only planning, P0/P1/P2 code review, warm stream-json sessions, and background jobs.",
+      "zh": "零外部依赖、遵守官方 ToS 的本地 agy CLI 工具插件：支持只读规划、P0/P1/P2 代码审查、stream-json 热会话与后台异步任务。"
+    },
     "options": {
       "agyBin": "agy",
       "defaultCwd": "",

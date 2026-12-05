@@ -31,6 +31,10 @@ test("Magpie 插件契约：零外部依赖且 package.json 符合规范", () =>
   assert.equal(Object.keys(pkg.dependencies ?? {}).length, 0);
   assert.equal(Object.keys(pkg.devDependencies ?? {}).length, 0);
   assert.equal(pkg.bin["magpie-tools-agy-mcp"], "./bin/mcp-stdio.mjs");
+  // Magpie Discover 卡片元信息字节上限规范（name <= 80B, summary.* <= 300B）
+  assert.ok(typeof pkg.magpie?.name === "string" && Buffer.byteLength(pkg.magpie.name, "utf8") <= 80);
+  assert.ok(typeof pkg.magpie?.summary?.en === "string" && Buffer.byteLength(pkg.magpie.summary.en, "utf8") <= 300);
+  assert.ok(typeof pkg.magpie?.summary?.zh === "string" && Buffer.byteLength(pkg.magpie.summary.zh, "utf8") <= 300);
 });
 
 test("Magpie 插件契约：index.mjs 只导出一个 async 插件函数并注册全部 12 个工具", async () => {

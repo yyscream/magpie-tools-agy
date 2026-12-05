@@ -43,7 +43,7 @@ test("热会话完整生命周期：省略模型仍返回实际模型/强度、�
   assert.ok(opened.conversationId.startsWith("conv-stream-"));
   assert.match(opened.lifecycleHint, /session_close/i);
 
-  // 第 2 轮验证同一进程上下文连续性与统一元信息
+  // 第 2 轮验证同一进程上下文连续性与单轮增量 usage vs 累计 cumulativeUsage
   const turn2 = await runtime.tools.session_send.execute({
     sessionId: opened.sessionId,
     prompt: "[RECALL]",
@@ -55,16 +55,37 @@ test("热会话完整生命周期：省略模型仍返回实际模型/强度、�
   assert.equal(turn2.resolvedModel, "gemini-4-neon-high");
   assert.equal(turn2.resolvedEffort, "high");
   assert.equal(typeof turn2.duration, "number");
-  assert.ok(turn2.usage && turn2.usage.total_tokens > 0);
+  assert.equal(turn2.usage.total_tokens, 120, "turn usage should be per-turn delta (240 - 120)");
+  assert.equal(turn2.turnUsage.total_tokens, 120);
+  assert.equal(turn2.cumulativeUsage.total_tokens, 240);
   assert.equal(turn2.conversationId, opened.conversationId);
   assert.equal(turn2.cumulativeTurns, 2);
   assert.equal(turn2.response, "HISTORY:remember-apple");
+
+  // P1 防误杀护栏：向热会话发送 /model 或 /usage 前置拦截，且热会话仍保持存活
+  await assert.rejects(
+    () => runtime.tools.session_send.execute({ sessionId: opened.sessionId, prompt: "/model" }),
+    /would terminate a stream-json warm session/i
+  );
+  await assert.rejects(
+    () => runtime.tools.session_send.execute({ sessionId: opened.sessionId, prompt: "/usage" }),
+    /would terminate a stream-json warm session/i
+  );
+
+  // 确认被拦截后热会话依然健在，可继续第 3 轮对话
+  const turn3 = await runtime.tools.session_send.execute({
+    sessionId: opened.sessionId,
+    prompt: "still alive",
+  });
+  assert.equal(turn3.status, "SUCCESS");
+  assert.equal(turn3.cumulativeTurns, 3);
+  assert.equal(turn3.response, "TURN_3:still alive");
 
   const status = await runtime.tools.status.execute({});
   assert.equal(status.sessions.activeCount, 1);
   assert.equal(status.sessions.sessions[0].label, "arch-review");
   assert.equal(status.sessions.sessions[0].resolvedModel, "gemini-4-neon-high");
-  assert.equal(status.sessions.sessions[0].turnCount, 2);
+  assert.equal(status.sessions.sessions[0].turnCount, 3);
 
   // 优雅关闭
   const closed = await runtime.tools.session_close.execute({ sessionId: opened.sessionId });

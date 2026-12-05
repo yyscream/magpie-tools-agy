@@ -163,37 +163,82 @@ function buildStructuredOutput(schema, flags, prompt) {
     return {
       summary: `Mock P0/P1/P2 review (mode=${flags.mode}, sandbox=${flags.sandbox}, handoff6=${hasAllSixSections})`,
       overallVerdict: "request_changes",
-      counts: { p0: 1, p1: 1, p2: 0 },
-      findings: [
-        {
-          severity: "P0",
-          category: "security",
-          title: "Unvalidated shell invocation",
-          file: "src/run.js",
-          line: 42,
-          mechanism: "spawn() is called with shell: true while interpolating unescaped prompt arguments.",
-          triggerCondition: "Caller supplies shell metacharacters such as `;` or `$()` in prompt or cwd.",
-          evidence: "src/run.js:42 invokes spawn(cmd, args, { shell: true }).",
-          impact: "Arbitrary command execution in the host shell.",
-          confidence: "high",
-          suggestion: "Use spawn(bin, args, { shell: false }) with argument arrays only.",
-          verification: "Add a unit test passing `; echo pwned` as prompt and assert it is echoed literally.",
-        },
-        {
-          severity: "P1",
-          category: "concurrency",
-          title: "Missing slot release on synchronous throw",
-          file: "src/pool.js",
-          line: 18,
-          mechanism: "Limiter decrements active count only on Promise fulfillment.",
-          triggerCondition: "Wrapped task throws synchronously before returning a Promise.",
-          evidence: "src/pool.js:18 lacks try/finally around fn().",
-          impact: "Concurrency slot leaks permanently and starves subsequent tasks.",
-          confidence: "medium",
-          suggestion: "Wrap await fn() inside try { ... } finally { release(); }.",
-          verification: "Run limiter unit test with a throwing callback and verify snapshot().active === 0.",
-        },
-      ],
+      counts: prompt.includes("[HALLUCINATED_REVIEW]") ? { p0: 5, p1: 0, p2: 0 } : { p0: 1, p1: 1, p2: 0 },
+      findings: prompt.includes("[HALLUCINATED_REVIEW]")
+        ? [
+            {
+              severity: "P0",
+              category: "security",
+              title: "Valid finding on real file",
+              file: "package.json",
+              line: 2,
+              mechanism: "Real file and valid line.",
+              triggerCondition: "Always",
+              evidence: "package.json:2",
+              impact: "Test impact",
+              confidence: "high",
+              suggestion: "No change needed",
+              verification: "Check package.json line 2",
+            },
+            {
+              severity: "P1",
+              category: "correctness",
+              title: "Out-of-range line on real file",
+              file: "package.json",
+              line: 99999,
+              mechanism: "Line number exceeds file length.",
+              triggerCondition: "N/A",
+              evidence: "package.json:99999",
+              impact: "Hallucinated line",
+              confidence: "low",
+              suggestion: "Verify line number",
+              verification: "wc -l package.json",
+            },
+            {
+              severity: "P2",
+              category: "maintainability",
+              title: "Missing file reference",
+              file: "does/not/exist.mjs",
+              line: 10,
+              mechanism: "File does not exist in workspace.",
+              triggerCondition: "N/A",
+              evidence: "does/not/exist.mjs:10",
+              impact: "Hallucinated file",
+              confidence: "low",
+              suggestion: "Verify file exists",
+              verification: "Check path",
+            },
+          ]
+        : [
+            {
+              severity: "P0",
+              category: "security",
+              title: "Unvalidated shell invocation",
+              file: "src/run.js",
+              line: 42,
+              mechanism: "spawn() is called with shell: true while interpolating unescaped prompt arguments.",
+              triggerCondition: "Caller supplies shell metacharacters such as `;` or `$()` in prompt or cwd.",
+              evidence: "src/run.js:42 invokes spawn(cmd, args, { shell: true }).",
+              impact: "Arbitrary command execution in the host shell.",
+              confidence: "high",
+              suggestion: "Use spawn(bin, args, { shell: false }) with argument arrays only.",
+              verification: "Add a unit test passing `; echo pwned` as prompt and assert it is echoed literally.",
+            },
+            {
+              severity: "P1",
+              category: "concurrency",
+              title: "Missing slot release on synchronous throw",
+              file: "src/pool.js",
+              line: 18,
+              mechanism: "Limiter decrements active count only on Promise fulfillment.",
+              triggerCondition: "Wrapped task throws synchronously before returning a Promise.",
+              evidence: "src/pool.js:18 lacks try/finally around fn().",
+              impact: "Concurrency slot leaks permanently and starves subsequent tasks.",
+              confidence: "medium",
+              suggestion: "Wrap await fn() inside try { ... } finally { release(); }.",
+              verification: "Run limiter unit test with a throwing callback and verify snapshot().active === 0.",
+            },
+          ],
       positiveNotes: ["Clear modular separation"],
       testingGaps: ["Add timeout cancellation test"],
     };
@@ -584,6 +629,17 @@ async function main() {
     return;
   }
 
+  // 支持官方原生通过 stdin 传 prompt（省略 -p 时从 stdin 读取全部文本，避免 Windows 32KB 命令行限制）
+  let promptSource = "argv";
+  if (flags.print === undefined && (flags.outputFormat === "json" || flags.outputFormat === "stream-json")) {
+    const chunks = [];
+    for await (const chunk of process.stdin) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8"));
+    }
+    flags.print = Buffer.concat(chunks).toString("utf8");
+    promptSource = "stdin";
+  }
+
   if (flags.print !== undefined && flags.outputFormat === "stream-json") {
     await handleStreamPrint(flags);
     return;
@@ -611,6 +667,7 @@ async function main() {
       process.exit(1);
     }
 
+    const schemaWasFile = Boolean(flags.jsonSchema && !flags.jsonSchema.startsWith("{") && fs.existsSync(flags.jsonSchema));
     const schema = parseSchema(flags.jsonSchema);
     const structured = buildStructuredOutput(schema, flags, prompt);
     let responseText;
@@ -621,6 +678,9 @@ async function main() {
     } else {
       responseText = JSON.stringify({
         prompt,
+        promptLength: prompt.length,
+        promptSource,
+        schemaWasFile,
         cwd: process.cwd(),
         flags,
       });

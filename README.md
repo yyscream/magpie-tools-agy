@@ -56,7 +56,7 @@
 - `suggestion`（具体修复建议）
 - `verification`（独立验证方式）
 
-结果同时显式返回 `verificationRequired: true` 与 `secondOpinionNotice`，强调审查结论仅作独立第二意见，调用方必须核验后再修改代码。
+结果同时显式返回 `verificationRequired: true`、`secondOpinionNotice` 以及纯本地零耗时的 `localVerification` 反幻觉核验报告（校验 `counts` 与 `findings` 条数一致性、每条 `file` 在工作区是否存在、`line` 是否越界），强调审查结论仅作独立第二意见，调用方必须核验后再修改代码。
 
 ### 4. 并行会话与任务隔离护栏
 
@@ -88,8 +88,10 @@
 - 默认开启 `--sandbox`；`plan` / `review` 强制锁定 `--mode plan --sandbox`
 - 默认禁用 `--dangerously-skip-permissions`；`plan` / `review` 无论配置如何绝对禁止
 - 默认并发上限 `maxConcurrentRuns = 2`、最大活跃会话 `maxSessions = 3`、闲置释放 `sessionIdleTimeoutMs = 600000`
-- 大输出自动截断并落盘 `logDir`（0600 权限）
-- 所有子进程均以参数数组 `spawn(..., { shell: false })` 执行，杜绝命令注入
+- 大 `prompt` / 大 `diff`（> 8KB 或以 `-` 开头）自动走 `stdin` 传输，大 `--json-schema` 自动落临时文件并清理，彻底规避 Windows 32KB 命令行长度上限
+- 热会话拆分本轮增量 `usage`（`turnUsage`）与累计 `cumulativeUsage`，并前置拦截 `/model`、`/usage` 等斜杠命令防止误杀热会话
+- 大输出自动截断并落盘 `logDir`（0600 权限），支持 7 天 / 500 文件惰性日志轮转
+- Windows 强杀兜底调用 `taskkill /T /F` 清理子进程树，所有子进程均以参数数组 `spawn(..., { shell: false })` 执行，杜绝命令注入
 
 ---
 
