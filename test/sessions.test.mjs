@@ -19,7 +19,7 @@ function makeRuntime(extraOptions = {}) {
   return { runtime, logDir };
 }
 
-test("热会话完整生命周期：session_open -> 多轮 session_send 共享上下文 -> session_close", async (t) => {
+test("热会话完整生命周期：省略模型仍返回实际模型/强度、透传 label/correlationId、多轮共享上下文与主动关闭", async (t) => {
   const { runtime, logDir } = makeRuntime();
   t.after(async () => {
     await runtime.shutdown();
@@ -27,32 +27,49 @@ test("热会话完整生命周期：session_open -> 多轮 session_send 共享�
   });
 
   const opened = await runtime.tools.session_open.execute({
-    model: "gemini-4-neon-high",
+    label: "arch-review",
+    correlationId: "task-42",
     initialPrompt: "remember-apple",
   });
 
   assert.ok(opened.sessionId.startsWith("ses_"));
+  assert.equal(opened.label, "arch-review");
+  assert.equal(opened.correlationId, "task-42");
+  assert.equal(opened.requestedModel, null);
+  assert.equal(opened.resolvedModel, "gemini-4-neon-high");
+  assert.equal(opened.resolvedEffort, "high");
   assert.equal(opened.status, "open");
   assert.equal(opened.initialTurn.response, "TURN_1:remember-apple");
   assert.ok(opened.conversationId.startsWith("conv-stream-"));
+  assert.match(opened.lifecycleHint, /session_close/i);
 
-  // 第 2 轮验证同一进程上下文连续性
+  // 第 2 轮验证同一进程上下文连续性与统一元信息
   const turn2 = await runtime.tools.session_send.execute({
     sessionId: opened.sessionId,
     prompt: "[RECALL]",
   });
   assert.equal(turn2.status, "SUCCESS");
+  assert.equal(turn2.label, "arch-review");
+  assert.equal(turn2.correlationId, "task-42");
+  assert.equal(turn2.requestedModel, null);
+  assert.equal(turn2.resolvedModel, "gemini-4-neon-high");
+  assert.equal(turn2.resolvedEffort, "high");
+  assert.equal(typeof turn2.duration, "number");
+  assert.ok(turn2.usage && turn2.usage.total_tokens > 0);
   assert.equal(turn2.conversationId, opened.conversationId);
   assert.equal(turn2.cumulativeTurns, 2);
   assert.equal(turn2.response, "HISTORY:remember-apple");
 
   const status = await runtime.tools.status.execute({});
   assert.equal(status.sessions.activeCount, 1);
+  assert.equal(status.sessions.sessions[0].label, "arch-review");
+  assert.equal(status.sessions.sessions[0].resolvedModel, "gemini-4-neon-high");
   assert.equal(status.sessions.sessions[0].turnCount, 2);
 
   // 优雅关闭
   const closed = await runtime.tools.session_close.execute({ sessionId: opened.sessionId });
   assert.equal(closed.closed, true);
+  assert.equal(closed.label, "arch-review");
   assert.equal(closed.exitCode, 0);
 
   // 关闭后继续发送应明确报错

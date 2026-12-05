@@ -95,6 +95,21 @@ function parseArgs(args) {
   return { flags, positional };
 }
 
+function resolveMockModel(flags) {
+  const effort = flags.effort || (flags.model?.match(/-(low|medium|high|xhigh|max)$/i)?.[1]?.toLowerCase()) || "high";
+  let id;
+  if (flags.model) {
+    id = flags.model;
+  } else {
+    id = `gemini-4-neon-${effort}`;
+  }
+  const effortLabel = effort === "xhigh" ? "XHigh" : effort[0].toUpperCase() + effort.slice(1);
+  const label = id.startsWith("gemini-4-carbon")
+    ? `Gemini 4 Carbon (${effortLabel})`
+    : `Gemini 4 Neon (${effortLabel})`;
+  return { id, label, effort };
+}
+
 function parseSchema(schemaStr) {
   if (!schemaStr) return null;
   if (schemaStr.startsWith("{")) {
@@ -106,12 +121,20 @@ function parseSchema(schemaStr) {
   return { type: schemaStr };
 }
 
-function buildStructuredOutput(schema, flags) {
+function buildStructuredOutput(schema, flags, prompt) {
   if (!schema || typeof schema !== "object") return undefined;
   const props = schema.properties || {};
   if ("filesToTouch" in props && "steps" in props) {
+    const hasAllSixSections =
+      prompt.includes("## 1. Goal & Background") &&
+      prompt.includes("## 2. Working Directory (cwd)") &&
+      prompt.includes("## 3. Relevant Files or Diff") &&
+      prompt.includes("## 4. Known Conclusions") &&
+      prompt.includes("## 5. Constraints & Acceptance Criteria") &&
+      prompt.includes("## 6. Focus Areas to Inspect");
+
     return {
-      summary: `Mock read-only plan (mode=${flags.mode}, sandbox=${flags.sandbox})`,
+      summary: `Mock read-only plan (mode=${flags.mode}, sandbox=${flags.sandbox}, handoff6=${hasAllSixSections})`,
       assumptions: ["Repository uses Node.js >= 20 ESM"],
       risks: [{ severity: "low", description: "Edge case input", mitigation: "Add unit test" }],
       filesToTouch: [{ path: "lib/example.mjs", action: "modify", reason: "Implement feature" }],
@@ -129,8 +152,16 @@ function buildStructuredOutput(schema, flags) {
     };
   }
   if ("overallVerdict" in props && "findings" in props && "counts" in props) {
+    const hasAllSixSections =
+      prompt.includes("## 1. Goal & Background") &&
+      prompt.includes("## 2. Working Directory (cwd)") &&
+      prompt.includes("## 3. Relevant Files or Diff") &&
+      prompt.includes("## 4. Known Conclusions") &&
+      prompt.includes("## 5. Constraints & Acceptance Criteria") &&
+      prompt.includes("## 6. Focus Areas to Inspect");
+
     return {
-      summary: `Mock P0/P1/P2 review (mode=${flags.mode}, sandbox=${flags.sandbox})`,
+      summary: `Mock P0/P1/P2 review (mode=${flags.mode}, sandbox=${flags.sandbox}, handoff6=${hasAllSixSections})`,
       overallVerdict: "request_changes",
       counts: { p0: 1, p1: 1, p2: 0 },
       findings: [
@@ -140,19 +171,27 @@ function buildStructuredOutput(schema, flags) {
           title: "Unvalidated shell invocation",
           file: "src/run.js",
           line: 42,
-          description: "Passing user input through shell=true allows injection.",
-          impact: "Arbitrary command execution",
-          suggestion: "Use spawn with shell: false and argument arrays.",
+          mechanism: "spawn() is called with shell: true while interpolating unescaped prompt arguments.",
+          triggerCondition: "Caller supplies shell metacharacters such as `;` or `$()` in prompt or cwd.",
+          evidence: "src/run.js:42 invokes spawn(cmd, args, { shell: true }).",
+          impact: "Arbitrary command execution in the host shell.",
+          confidence: "high",
+          suggestion: "Use spawn(bin, args, { shell: false }) with argument arrays only.",
+          verification: "Add a unit test passing `; echo pwned` as prompt and assert it is echoed literally.",
         },
         {
           severity: "P1",
           category: "concurrency",
-          title: "Missing slot release on error",
+          title: "Missing slot release on synchronous throw",
           file: "src/pool.js",
           line: 18,
-          description: "Limiter slot leaks if callback throws synchronously.",
-          impact: "Deadlock under load",
-          suggestion: "Release inside finally block.",
+          mechanism: "Limiter decrements active count only on Promise fulfillment.",
+          triggerCondition: "Wrapped task throws synchronously before returning a Promise.",
+          evidence: "src/pool.js:18 lacks try/finally around fn().",
+          impact: "Concurrency slot leaks permanently and starves subsequent tasks.",
+          confidence: "medium",
+          suggestion: "Wrap await fn() inside try { ... } finally { release(); }.",
+          verification: "Run limiter unit test with a throwing callback and verify snapshot().active === 0.",
         },
       ],
       positiveNotes: ["Clear modular separation"],
@@ -432,6 +471,7 @@ async function main() {
       [
         "Fetching available models...",
         "gemini-4-neon-high\tGemini 4 Neon (High)",
+        "gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)",
         "gemini-4-carbon-medium\tGemini 4 Carbon (Medium)",
         "claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)",
       ].join("\n") + "\n"
@@ -457,6 +497,53 @@ async function main() {
         "",
         `Showing 2 of 2 conversations (limit=${flags.limit ?? "20"}, sort=${flags.sort ?? "size"}).`,
       ].join("\n") + "\n"
+    );
+    return;
+  }
+
+  if (flags.print === "/model" && flags.outputFormat === "json") {
+    const resolved = resolveMockModel(flags);
+    process.stdout.write(
+      `${JSON.stringify({
+        conversation_id: "",
+        status: "SUCCESS",
+        response: `${resolved.id}\t${resolved.label}\n`,
+        duration_seconds: 0,
+        num_turns: 0,
+        usage: { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 0 },
+        command: {
+          name: "model",
+          data: {
+            id: resolved.id,
+            label: resolved.label,
+            effort: resolved.effort,
+            is_default: !flags.model && !flags.effort,
+          },
+        },
+      })}\n`
+    );
+    return;
+  }
+
+  if (flags.print === "/effort" && flags.outputFormat === "json") {
+    const resolved = resolveMockModel(flags);
+    process.stdout.write(
+      `${JSON.stringify({
+        conversation_id: "",
+        status: "SUCCESS",
+        response: `${resolved.effort}\n`,
+        duration_seconds: 0,
+        num_turns: 0,
+        usage: { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 0 },
+        command: {
+          name: "effort",
+          data: {
+            adjustable: true,
+            current: resolved.effort,
+            available: ["low", "medium", "high", "xhigh"],
+          },
+        },
+      })}\n`
     );
     return;
   }
@@ -525,7 +612,7 @@ async function main() {
     }
 
     const schema = parseSchema(flags.jsonSchema);
-    const structured = buildStructuredOutput(schema, flags);
+    const structured = buildStructuredOutput(schema, flags, prompt);
     let responseText;
     if (prompt.includes("[BIG_OUTPUT]")) {
       responseText = `HEAD_MARKER_${"A".repeat(25_000)}_TAIL_MARKER`;
