@@ -61,5 +61,22 @@ test("Magpie 插件契约：index.mjs 只导出一个 async 插件函数并注�
     assert.ok(def.description.length > 20, `${name} description should be informative`);
     assert.ok(def.args && typeof def.args === "object" && def.args.type === "object");
     assert.equal(typeof def.execute, "function");
+    // 禁止使用 oneOf，确保所有 MCP 客户端完整暴露每个字段
+    assert.equal(JSON.stringify(def.args).includes('"oneOf"'), false, `${name} schema must not use oneOf`);
+  }
+
+  // 验证 P1 关联字段与 knownConclusions 输入闭环在 MCP Schema 中完整声明
+  for (const execTool of ["run", "continue", "plan", "review", "session_open", "job_start"]) {
+    assert.equal(hooks.tool[execTool].args.properties.label?.type, "string", `${execTool} exposes label`);
+    assert.equal(
+      hooks.tool[execTool].args.properties.correlationId?.type,
+      "string",
+      `${execTool} exposes correlationId`
+    );
+  }
+  for (const handoffTool of ["plan", "review"]) {
+    const kc = hooks.tool[handoffTool].args.properties.knownConclusions;
+    assert.equal(kc?.type, "array");
+    assert.equal(kc?.items?.type, "string");
   }
 });

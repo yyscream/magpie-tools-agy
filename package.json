@@ -1,6 +1,6 @@
 {
   "name": "magpie-tools-agy",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Zero-dependency, ToS-compliant Magpie Tools plugin and standalone MCP stdio server exposing local official Antigravity CLI (agy) subagent and brain capabilities.",
   "type": "module",
   "main": "./index.mjs",

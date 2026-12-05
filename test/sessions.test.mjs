@@ -41,6 +41,9 @@ test("热会话完整生命周期：省略模型仍返回实际模型/强度、�
   assert.equal(opened.status, "open");
   assert.equal(opened.initialTurn.response, "TURN_1:remember-apple");
   assert.ok(opened.conversationId.startsWith("conv-stream-"));
+  // 默认精简 init 调试字段，不附带大体量 init.tools 数组
+  assert.equal(opened.init?.tools, undefined);
+  assert.equal(opened.init?.toolCount, 3);
   assert.match(opened.lifecycleHint, /session_close/i);
 
   // 第 2 轮验证同一进程上下文连续性与单轮增量 usage vs 累计 cumulativeUsage

@@ -29,8 +29,9 @@
 - `resolvedModel` / `resolvedModelLabel`：通过官方零消耗 `agy -p /model --output-format json`（与 `stream-json` `init` 事件）解析出的**实际生效模型**
 - `resolvedEffort`：实际生效的推理强度（`low` / `medium` / `high` / `xhigh` / `max`）
 - `conversationId`：精确会话 ID
-- `duration`：耗时（秒）
-- `usage`：token 消耗统计
+- `executionSeconds` / `wallDurationMs`（后台任务另含 `queueDurationMs`）：区分模型执行耗时、排队耗时与端到端总耗时
+- `usage`：token 消耗统计（热会话拆分本轮增量 `usage` / `turnUsage` 与累计 `cumulativeUsage`）
+- `label` / `correlationId`：全链路贯穿结果、任务状态、事件与日志摘要的关联追踪标识
 - 同时 `effective.model` 与 `effective.effort` 自动回填实际值，不再出现 `effective.model = null` 盲区。
 
 ### 2. 标准化 6 节上下文交接（`plan` / `review`）
@@ -56,7 +57,7 @@
 - `suggestion`（具体修复建议）
 - `verification`（独立验证方式）
 
-结果同时显式返回 `verificationRequired: true`、`secondOpinionNotice` 以及纯本地零耗时的 `localVerification` 反幻觉核验报告（校验 `counts` 与 `findings` 条数一致性、每条 `file` 在工作区是否存在、`line` 是否越界），强调审查结论仅作独立第二意见，调用方必须核验后再修改代码。
+结果唯一完整输出在 `structuredOutput` 中（`response` 仅保留简短摘要，不再重复整份 JSON 或回传完整 `jsonSchema`，需要时可传 `includeSchema: true` / `includeRawResponse: true`），同时附带 `verificationRequired: true`、`secondOpinionNotice` 以及语义清晰的 `localVerification` 反幻觉核验报告（`status: "passed" | "partial" | "failed"`、`checksPerformed`、`countsVerified`、`pathsVerified`、`verificationScope`），确保调用方仅凭顶层状态即可判断验证程度，且必须核验后再修改代码。
 
 ### 4. 并行会话与任务隔离护栏
 

@@ -82,23 +82,52 @@ test("P0：超大 prompt（>40KB，突破 Windows 32KB argv 上限）、短横�
   assert.ok(donePoll.result.response.includes("DIFF_END"));
 });
 
-test("P0：review 本地反幻觉预核验（文件存在性、行号越界与 counts 一致性校验）", async (t) => {
+test("P0：review 本地验证状态语义（passed / partial / failed，绝不返回笼统 verifiedLocally: true）", async (t) => {
   const { runtime, logDir } = makeRuntime();
   t.after(async () => {
     await runtime.shutdown();
     fs.rmSync(logDir, { recursive: true, force: true });
   });
 
-  const res = await runtime.tools.review.execute({
+  // 1. 全部适用检查通过 -> status: "passed"
+  const passedRes = await runtime.tools.review.execute({
+    goal: "Run [VALID_LOCAL_REVIEW] on real file",
+    files: ["package.json"],
+    cwd: ROOT,
+  });
+  assert.equal(passedRes.localVerification.verifiedLocally, undefined);
+  assert.equal(passedRes.localVerification.status, "passed");
+  assert.equal(passedRes.localVerification.checksPerformed, true);
+  assert.equal(passedRes.localVerification.countsVerified, true);
+  assert.equal(passedRes.localVerification.pathsVerified, true);
+  assert.deepEqual(passedRes.localVerification.verificationScope, ["counts", "paths"]);
+
+  // 2. 合成 diff 无本地文件，但 counts 一致 -> status: "partial", pathsVerified: false, verificationScope: ["counts"]
+  const partialRes = await runtime.tools.review.execute({
+    goal: "Review synthetic diff",
+    diff: "--- a/src/run.js\n+++ b/src/run.js\n+spawn(cmd, args, { shell: true })",
+    cwd: ROOT,
+  });
+  assert.equal(partialRes.localVerification.status, "partial");
+  assert.equal(partialRes.localVerification.checksPerformed, true);
+  assert.equal(partialRes.localVerification.countsVerified, true);
+  assert.equal(partialRes.localVerification.pathsVerified, false);
+  assert.equal(partialRes.localVerification.diffOnlyWithoutLocalFiles, true);
+  assert.deepEqual(partialRes.localVerification.verificationScope, ["counts"]);
+  assert.deepEqual(partialRes.localVerification.unverifiedScopes, ["paths"]);
+
+  // 3. counts 不一致且有缺失文件/越界行号 -> status: "failed"
+  const failedRes = await runtime.tools.review.execute({
     goal: "Trigger [HALLUCINATED_REVIEW] verification checks",
     cwd: ROOT,
   });
-
-  assert.equal(res.status, "SUCCESS");
-  assert.ok(res.localVerification);
-  const lv = res.localVerification;
-  assert.equal(lv.verifiedLocally, true);
-  assert.equal(lv.countsConsistent, false);
+  assert.equal(failedRes.status, "SUCCESS");
+  const lv = failedRes.localVerification;
+  assert.equal(lv.verifiedLocally, undefined);
+  assert.equal(lv.status, "failed");
+  assert.equal(lv.checksPerformed, true);
+  assert.equal(lv.countsVerified, false);
+  assert.equal(lv.pathsVerified, false);
   assert.deepEqual(lv.reportedCounts, { p0: 5, p1: 0, p2: 0 });
   assert.deepEqual(lv.actualCounts, { p0: 1, p1: 1, p2: 1 });
   assert.equal(lv.existingFilesCount, 2);

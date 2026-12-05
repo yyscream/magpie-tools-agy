@@ -67,14 +67,24 @@ test("后台异步长任务：job_start 返回实际模型/强度与关联 ID ->
   assert.equal(finalPoll.correlationId, "pr-101");
   assert.equal(finalPoll.resolvedModel, "gemini-4-neon-high");
   assert.equal(finalPoll.resolvedEffort, "high");
-  assert.equal(typeof finalPoll.duration, "number");
+  // P2 耗时口径验证：明确区分 queueDurationMs / executionSeconds / wallDurationMs，不再有歧义 duration/durationMs
+  assert.equal(finalPoll.duration, undefined);
+  assert.equal(finalPoll.durationMs, undefined);
+  assert.equal(typeof finalPoll.queueDurationMs, "number");
+  assert.equal(typeof finalPoll.executionSeconds, "number");
+  assert.equal(typeof finalPoll.wallDurationMs, "number");
+  assert.ok(finalPoll.createdAt && finalPoll.startedAt && finalPoll.finishedAt);
   assert.ok(finalPoll.usage && finalPoll.usage.total_tokens === 460);
   assert.ok(seenEvents >= 4, "should observe multiple incremental stream events");
   assert.ok(finalPoll.steps.some((s) => s.toolName === "read_file" && s.state === "DONE"));
   assert.ok(finalPoll.result.response.includes("audit codebase"));
   assert.equal(finalPoll.result.resolvedModel, "gemini-4-neon-high");
+  assert.equal(finalPoll.result.label, "security-audit");
+  assert.equal(finalPoll.result.correlationId, "pr-101");
   assert.ok(fs.existsSync(finalPoll.logFile));
   const rawLog = fs.readFileSync(finalPoll.logFile, "utf8");
+  assert.ok(rawLog.includes('"event":"job_meta"'));
+  assert.ok(rawLog.includes('"correlationId":"pr-101"'));
   assert.ok(rawLog.includes('"event":"result"'));
 });
 

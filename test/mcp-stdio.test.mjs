@@ -113,12 +113,16 @@ test("独立 MCP stdio Server：支持 NDJSON 协议、工具前缀、12 工具�
     jsonrpc: "2.0",
     id: 4,
     method: "tools/call",
-    params: { name: "agy_plan", arguments: { task: "Build caching layer" } },
+    params: { name: "agy_plan", arguments: { task: "Build caching layer", label: "mcp-plan", correlationId: "c-4" } },
   });
   const callRes = await client.nextMessage();
   assert.equal(callRes.result.isError, false);
   assert.equal(callRes.result.structuredContent.status, "SUCCESS");
-  assert.ok(callRes.result.structuredContent.plan.steps.length > 0);
+  assert.equal(callRes.result.structuredContent.label, "mcp-plan");
+  assert.equal(callRes.result.structuredContent.correlationId, "c-4");
+  assert.equal(callRes.result.structuredContent.plan, undefined);
+  assert.equal(callRes.result.structuredContent.jsonSchema, undefined);
+  assert.ok(callRes.result.structuredContent.structuredOutput.steps.length > 0);
 
   // 安全拦截应返回 isError: true 而非崩溃
   client.sendNdjson({

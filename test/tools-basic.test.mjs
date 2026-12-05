@@ -64,6 +64,8 @@ test("run：透传全部官方 CLI flags 且默认开启 --sandbox、默认禁�
   const extraDir = os.tmpdir();
   const res = await runtime.tools.run.execute({
     prompt: "analyze architecture",
+    label: "run-arch",
+    correlationId: "corr-run-1",
     conversationId: "conv-123",
     model: "gemini-4-carbon-medium",
     effort: "medium",
@@ -75,6 +77,8 @@ test("run：透传全部官方 CLI flags 且默认开启 --sandbox、默认禁�
   });
 
   assert.equal(res.status, "SUCCESS");
+  assert.equal(res.label, "run-arch");
+  assert.equal(res.correlationId, "corr-run-1");
   assert.equal(res.requestedModel, "gemini-4-carbon-medium");
   assert.equal(res.resolvedModel, "gemini-4-carbon-medium");
   assert.equal(res.resolvedEffort, "medium");
@@ -97,12 +101,24 @@ test("run：透传全部官方 CLI flags 且默认开启 --sandbox、默认禁�
     /disabled by default/i
   );
 
-  // 允许显式传入 jsonSchema 对象
+  // 允许显式传入 jsonSchema 对象；默认不重复返回 jsonSchema
   const schemaRes = await runtime.tools.run.execute({
     prompt: "structured test",
     jsonSchema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
   });
   assert.equal(schemaRes.structuredOutput.ok, true);
+  assert.equal(schemaRes.jsonSchema, undefined);
+  assert.equal(schemaRes.response, "Structured output returned in structuredOutput.");
+
+  // 显式传 includeSchema=true 时才返回 jsonSchema
+  const withSchemaRes = await runtime.tools.run.execute({
+    prompt: "structured test with schema",
+    jsonSchema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
+    includeSchema: true,
+    includeRawResponse: true,
+  });
+  assert.ok(withSchemaRes.jsonSchema);
+  assert.ok(withSchemaRes.response.startsWith("{"));
 });
 
 test("continue 与 P1 并行防串会话护栏：串行可用且给提示，并行时拦截歧义 continueLast 并允许显式 conversationId", async (t) => {
@@ -163,6 +179,8 @@ test("P0：plan / review 标准化 6 节上下文交接 + 7 要素结构化审�
 
   const planRes = await runtime.tools.plan.execute({
     task: "Design retry queue",
+    label: "plan-retry",
+    correlationId: "corr-plan-1",
     background: "Current queue drops tasks on transient 429 errors.",
     files: ["lib/limiter.mjs"],
     knownConclusions: ["Concurrency limit must stay at 2"],
@@ -171,6 +189,8 @@ test("P0：plan / review 标准化 6 节上下文交接 + 7 要素结构化审�
     focus: ["Backpressure", "AbortSignal cancellation"],
   });
   assert.equal(planRes.status, "SUCCESS");
+  assert.equal(planRes.label, "plan-retry");
+  assert.equal(planRes.correlationId, "corr-plan-1");
   assert.equal(planRes.effective.mode, "plan");
   assert.equal(planRes.effective.sandbox, true);
   assert.equal(planRes.resolvedModel, "gemini-4-neon-high");
@@ -180,10 +200,17 @@ test("P0：plan / review 标准化 6 节上下文交接 + 7 要素结构化审�
   assert.equal(planRes.handoff.knownConclusionsCount, 1);
   assert.equal(planRes.handoff.hasConstraintsOrAcceptance, true);
   assert.equal(planRes.handoff.hasFocusAreas, true);
-  assert.match(planRes.plan.summary, /mode=plan, sandbox=true, handoff6=true/);
+  // P0 去重验收：仅在 structuredOutput 中出现一次，无重复 plan 字段，无完整 jsonSchema，response 为简短摘要
+  assert.equal(planRes.plan, undefined);
+  assert.equal(planRes.jsonSchema, undefined);
+  assert.ok(planRes.structuredOutput);
+  assert.match(planRes.structuredOutput.summary, /mode=plan, sandbox=true, handoff6=true, kc=true/);
+  assert.equal(planRes.response, planRes.structuredOutput.summary);
 
   const reviewRes = await runtime.tools.review.execute({
     goal: "Audit PR #1 command execution safety",
+    label: "review-pr1",
+    correlationId: "corr-rev-1",
     background: "Migrated CLI invocation wrapper to spawn.",
     diff: "+ const x = 1;",
     files: ["lib/agy-runner.mjs"],
@@ -193,19 +220,25 @@ test("P0：plan / review 标准化 6 节上下文交接 + 7 要素结构化审�
     focus: ["Command injection", "Slot leak"],
   });
   assert.equal(reviewRes.status, "SUCCESS");
+  assert.equal(reviewRes.label, "review-pr1");
+  assert.equal(reviewRes.correlationId, "corr-rev-1");
   assert.equal(reviewRes.effective.mode, "plan");
   assert.equal(reviewRes.effective.sandbox, true);
   assert.equal(reviewRes.resolvedModel, "gemini-4-neon-high");
   assert.equal(reviewRes.resolvedEffort, "high");
   assert.equal(reviewRes.verificationRequired, true);
   assert.match(reviewRes.secondOpinionNotice, /second opinion/i);
-  assert.match(reviewRes.review.summary, /mode=plan, sandbox=true, handoff6=true/);
-  assert.equal(reviewRes.review.overallVerdict, "request_changes");
-  assert.equal(reviewRes.review.counts.p0, 1);
-  assert.equal(reviewRes.review.counts.p1, 1);
+  // P0 去重验收：仅在 structuredOutput 中出现一次，无重复 review 字段，无完整 jsonSchema
+  assert.equal(reviewRes.review, undefined);
+  assert.equal(reviewRes.jsonSchema, undefined);
+  assert.match(reviewRes.structuredOutput.summary, /mode=plan, sandbox=true, handoff6=true, kc=true/);
+  assert.equal(reviewRes.response, reviewRes.structuredOutput.summary);
+  assert.equal(reviewRes.structuredOutput.overallVerdict, "request_changes");
+  assert.equal(reviewRes.structuredOutput.counts.p0, 1);
+  assert.equal(reviewRes.structuredOutput.counts.p1, 1);
 
   // 验证每项发现包含全部 7 大核心要素
-  for (const finding of reviewRes.review.findings) {
+  for (const finding of reviewRes.structuredOutput.findings) {
     assert.ok(["P0", "P1", "P2"].includes(finding.severity));
     assert.equal(typeof finding.file, "string");
     assert.equal(typeof finding.line, "number");

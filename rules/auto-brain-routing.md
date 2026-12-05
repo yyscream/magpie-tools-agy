@@ -8,7 +8,8 @@
 
 - 本组工具仅调用本机官方未修改的 `agy` CLI，绝不做模型反代，不读取 OAuth token。
 - 安全基线不变：默认开启 `--sandbox`、默认禁用 `--dangerously-skip-permissions`、`plan` / `review` 强制 `--mode plan --sandbox` 只读。
-- **每次调用必须核对返回的实际调用信息**：`requestedModel`、`resolvedModel`、`resolvedEffort`、`conversationId`、`duration`、`usage`。即使未显式指定模型，也应按 `resolvedModel` 与 `resolvedEffort` 记录真实归因。
+- **每次调用必须核对返回的实际调用信息**：`requestedModel`、`resolvedModel`、`resolvedEffort`、`conversationId`、`executionSeconds` / `wallDurationMs`、`usage`。即使未显式指定模型，也应按 `resolvedModel` 与 `resolvedEffort` 记录真实归因。
+- **结构化结果唯一入口**：`plan` 与 `review` 的完整结果统一在 `structuredOutput` 中；`review` 同时需检查 `localVerification.status`（`passed` / `partial` / `failed`）与 `countsVerified` / `pathsVerified`。
 
 ## 2. 标准化上下文交接（调用 `plan` / `review` 必做）
 

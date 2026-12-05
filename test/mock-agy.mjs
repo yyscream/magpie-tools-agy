@@ -132,9 +132,10 @@ function buildStructuredOutput(schema, flags, prompt) {
       prompt.includes("## 4. Known Conclusions") &&
       prompt.includes("## 5. Constraints & Acceptance Criteria") &&
       prompt.includes("## 6. Focus Areas to Inspect");
+    const hasKnownConclusionContent = prompt.includes("Concurrency limit must stay at 2");
 
     return {
-      summary: `Mock read-only plan (mode=${flags.mode}, sandbox=${flags.sandbox}, handoff6=${hasAllSixSections})`,
+      summary: `Mock read-only plan (mode=${flags.mode}, sandbox=${flags.sandbox}, handoff6=${hasAllSixSections}, kc=${hasKnownConclusionContent})`,
       assumptions: ["Repository uses Node.js >= 20 ESM"],
       risks: [{ severity: "low", description: "Edge case input", mitigation: "Add unit test" }],
       filesToTouch: [{ path: "lib/example.mjs", action: "modify", reason: "Implement feature" }],
@@ -159,9 +160,36 @@ function buildStructuredOutput(schema, flags, prompt) {
       prompt.includes("## 4. Known Conclusions") &&
       prompt.includes("## 5. Constraints & Acceptance Criteria") &&
       prompt.includes("## 6. Focus Areas to Inspect");
+    const hasKnownConclusionContent = prompt.includes("Mock tests pass locally");
+
+    if (prompt.includes("[VALID_LOCAL_REVIEW]")) {
+      return {
+        summary: `Mock verified review (mode=${flags.mode}, sandbox=${flags.sandbox}, handoff6=${hasAllSixSections})`,
+        overallVerdict: "comment",
+        counts: { p0: 0, p1: 1, p2: 0 },
+        findings: [
+          {
+            severity: "P1",
+            category: "maintainability",
+            title: "Verified real-file finding",
+            file: "package.json",
+            line: 2,
+            mechanism: "Direct check on package.json.",
+            triggerCondition: "Always",
+            evidence: "package.json:2",
+            impact: "Low",
+            confidence: "high",
+            suggestion: "Keep clean",
+            verification: "Read package.json line 2",
+          },
+        ],
+        positiveNotes: ["Real path verified"],
+        testingGaps: [],
+      };
+    }
 
     return {
-      summary: `Mock P0/P1/P2 review (mode=${flags.mode}, sandbox=${flags.sandbox}, handoff6=${hasAllSixSections})`,
+      summary: `Mock P0/P1/P2 review (mode=${flags.mode}, sandbox=${flags.sandbox}, handoff6=${hasAllSixSections}, kc=${hasKnownConclusionContent})`,
       overallVerdict: "request_changes",
       counts: prompt.includes("[HALLUCINATED_REVIEW]") ? { p0: 5, p1: 0, p2: 0 } : { p0: 1, p1: 1, p2: 0 },
       findings: prompt.includes("[HALLUCINATED_REVIEW]")
