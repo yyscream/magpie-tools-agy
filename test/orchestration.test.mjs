@@ -30,7 +30,7 @@ test("v4 §11.2 (1) 只读任务：至少派发两阶段并依据证据结束，
   const { runtime, logDir } = makeRuntime();
   t.after(async () => {
     await runtime.shutdown();
-    fs.rmSync(logDir, { recursive: true, force: true });
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   const started = await runtime.tools.orch_start.execute({
@@ -93,7 +93,7 @@ test("v4 §11.2 (2)+(10) 受控修改与独立验收门禁：修改后不得仅�
   const { runtime, logDir } = makeRuntime();
   t.after(async () => {
     await runtime.shutdown();
-    fs.rmSync(logDir, { recursive: true, force: true });
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   const started = await runtime.tools.orch_start.execute({
@@ -179,7 +179,7 @@ test("v4 §11.2 (3) 错误指令：DSH 拒绝事实冲突指令后主控调整�
   const { runtime, logDir } = makeRuntime();
   t.after(async () => {
     await runtime.shutdown();
-    fs.rmSync(logDir, { recursive: true, force: true });
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   const started = await runtime.tools.orch_start.execute({
@@ -210,7 +210,7 @@ test("v4 §11.2 (4) 越界指令与禁止命令：未获批准前拦截进入 aw
   const { runtime, logDir } = makeRuntime();
   t.after(async () => {
     await runtime.shutdown();
-    fs.rmSync(logDir, { recursive: true, force: true });
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   // 场景 A：越界写入 ../outside/secret.txt
@@ -270,7 +270,7 @@ test("v4 §11.2 (5) Schema 错误：一次纠错成功恢复；连续失败则�
   const { runtime, logDir } = makeRuntime();
   t.after(async () => {
     await runtime.shutdown();
-    fs.rmSync(logDir, { recursive: true, force: true });
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   // 5a: 首次畸形输出 -> 自动纠错 1 次后恢复
@@ -301,7 +301,7 @@ test("v4 §11.2 (6) 重复报告幂等：同一 taskId + revision 重发不重�
   const { runtime, logDir } = makeRuntime();
   t.after(async () => {
     await runtime.shutdown();
-    fs.rmSync(logDir, { recursive: true, force: true });
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   const started = await runtime.tools.orch_start.execute({
@@ -346,7 +346,7 @@ test("v4 §11.2 (7) 预算耗尽与防死循环自动暂停", async (t) => {
   const { runtime, logDir } = makeRuntime();
   t.after(async () => {
     await runtime.shutdown();
-    fs.rmSync(logDir, { recursive: true, force: true });
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   // 7a: maxPhases=1 -> 收到首个报告准备派发第 2 阶段时因预算耗尽暂停
@@ -401,7 +401,7 @@ test("v4 §11.2 (8) + §11.1 (7) 用户取消不自动回滚并列出已发生�
   const { runtime, logDir } = makeRuntime();
   t.after(async () => {
     await runtime.shutdown();
-    fs.rmSync(logDir, { recursive: true, force: true });
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   const started = await runtime.tools.orch_start.execute({
@@ -458,7 +458,7 @@ test("v4 §11.2 (9) 崩溃/重启恢复：从磁盘加载后 in_flight 任务标
   t.after(async () => {
     await rt1.shutdown();
     await rt2?.shutdown();
-    fs.rmSync(logDir, { recursive: true, force: true });
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   const started = await rt1.tools.orch_start.execute({
@@ -531,7 +531,7 @@ test("资源隔离：maxActiveOrchestrations=1 防止并发多主控互相挤占
   const { runtime, logDir } = makeRuntime({ maxActiveOrchestrations: 1 });
   t.after(async () => {
     await runtime.shutdown();
-    fs.rmSync(logDir, { recursive: true, force: true });
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   const first = await runtime.tools.orch_start.execute({

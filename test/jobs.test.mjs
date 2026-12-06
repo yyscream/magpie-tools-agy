@@ -23,7 +23,7 @@ test("后台异步长任务：job_start 返回实际模型/强度与关联 ID ->
   const { runtime, logDir } = makeRuntime();
   t.after(async () => {
     await runtime.shutdown();
-    fs.rmSync(logDir, { recursive: true, force: true });
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   const started = await runtime.tools.job_start.execute({
@@ -92,7 +92,7 @@ test("后台异步长任务：job_cancel 中途取消运行中的任务并释放
   const { runtime, logDir } = makeRuntime();
   t.after(async () => {
     await runtime.shutdown();
-    fs.rmSync(logDir, { recursive: true, force: true });
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   const started = await runtime.tools.job_start.execute({

@@ -27,7 +27,7 @@ test("P0：未指定模型和推理强度时，统一返回 requestedModel / res
   const { runtime, logDir } = makeRuntime();
   t.after(async () => {
     await runtime.shutdown();
-    fs.rmSync(logDir, { recursive: true, force: true });
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   // 1. 完全省略 model 与 effort
@@ -58,7 +58,7 @@ test("run：透传全部官方 CLI flags 且默认开启 --sandbox、默认禁�
   const { runtime, logDir } = makeRuntime();
   t.after(async () => {
     await runtime.shutdown();
-    fs.rmSync(logDir, { recursive: true, force: true });
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   const extraDir = os.tmpdir();
@@ -125,7 +125,7 @@ test("continue 与 P1 并行防串会话护栏：串行可用且给提示，并�
   const { runtime, logDir } = makeRuntime();
   t.after(async () => {
     await runtime.shutdown();
-    fs.rmSync(logDir, { recursive: true, force: true });
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   // 串行时省略 conversationId 仍兼容，并提示改用显式 conversationId
@@ -174,7 +174,7 @@ test("P0：plan / review 标准化 6 节上下文交接 + 7 要素结构化审�
   });
   t.after(async () => {
     await runtime.shutdown();
-    fs.rmSync(logDir, { recursive: true, force: true });
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   const planRes = await runtime.tools.plan.execute({
@@ -270,7 +270,7 @@ test("大输出截断与落盘日志文件 + 并发上限 maxConcurrentRuns=2 �
   const { runtime, logDir } = makeRuntime({ maxOutputChars: 1000, maxConcurrentRuns: 2 });
   t.after(async () => {
     await runtime.shutdown();
-    fs.rmSync(logDir, { recursive: true, force: true });
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   // 1. 大输出截断与完整落盘
@@ -301,7 +301,7 @@ test("discover 与 status：返回模型、Agent、会话、额度、默认生�
   const { runtime, logDir } = makeRuntime();
   t.after(async () => {
     await runtime.shutdown();
-    fs.rmSync(logDir, { recursive: true, force: true });
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   const discovered = await runtime.tools.discover.execute({ target: "all", limit: 10, sort: "age" });

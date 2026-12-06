@@ -79,7 +79,7 @@ function startStdioClient(extraArgs = []) {
   const close = async () => {
     child.stdin.end();
     await new Promise((resolve) => child.once("close", resolve));
-    fs.rmSync(logDir, { recursive: true, force: true });
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   };
 
   return { child, sendNdjson, sendContentLength, nextMessage, close };

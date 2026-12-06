@@ -25,7 +25,7 @@ test("P0：超大 prompt（>40KB，突破 Windows 32KB argv 上限）、短横�
   const { runtime, logDir } = makeRuntime({ maxOutputChars: 100_000 });
   t.after(async () => {
     await runtime.shutdown();
-    fs.rmSync(logDir, { recursive: true, force: true });
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   // 1. 45KB 大 prompt 自动走 stdin，完全规避 Windows ENAMETOOLONG
@@ -86,7 +86,7 @@ test("P0：review 本地验证状态语义（passed / partial / failed，绝不�
   const { runtime, logDir } = makeRuntime();
   t.after(async () => {
     await runtime.shutdown();
-    fs.rmSync(logDir, { recursive: true, force: true });
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   // 1. 全部适用检查通过 -> status: "passed"

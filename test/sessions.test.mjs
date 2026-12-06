@@ -23,7 +23,7 @@ test("热会话完整生命周期：省略模型仍返回实际模型/强度、�
   const { runtime, logDir } = makeRuntime();
   t.after(async () => {
     await runtime.shutdown();
-    fs.rmSync(logDir, { recursive: true, force: true });
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   const opened = await runtime.tools.session_open.execute({
@@ -107,7 +107,7 @@ test("热会话闲置超时自动释放资源", async (t) => {
   const { runtime, logDir } = makeRuntime({ sessionIdleTimeoutMs: 1_000 });
   t.after(async () => {
     await runtime.shutdown();
-    fs.rmSync(logDir, { recursive: true, force: true });
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   const opened = await runtime.tools.session_open.execute({ idleTimeoutMs: 1_000 });
