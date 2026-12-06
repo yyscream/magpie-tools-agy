@@ -65,7 +65,7 @@
     }
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs",
+    "test": "node --test test/plugin-contract.test.mjs test/tools-basic.test.mjs test/sessions.test.mjs test/jobs.test.mjs test/hardening.test.mjs test/orchestration.test.mjs test/mcp-stdio.test.mjs",
     "mcp": "node ./bin/mcp-stdio.mjs"
   },
   "files": [
