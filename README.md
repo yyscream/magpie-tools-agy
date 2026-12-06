@@ -59,11 +59,22 @@
 
 结果唯一完整输出在 `structuredOutput` 中（`response` 仅保留简短摘要，不再重复整份 JSON 或回传完整 `jsonSchema`，需要时可传 `includeSchema: true` / `includeRawResponse: true`），同时附带 `verificationRequired: true`、`secondOpinionNotice` 以及语义清晰的 `localVerification` 反幻觉核验报告（`status: "passed" | "partial" | "failed"`、`checksPerformed`、`countsVerified`、`pathsVerified`、`findingPathsVerified`、`diffFilesCount`、`diffMissingFilesCount`、`diffPathsVerified`、`verificationScope`），将 finding 路径核验与输入 diff 路径核验彻底分离，零 finding 时同样诚实标记未匹配本地文件而不误报通过。
 
-### 6. 结构化结果完整性门禁、错误分类与统一时间预算（v0.6.0 / v0.7.0）
+### 6. 结构化结果完整性门禁、6 类显式失败分类与统一时间预算（v0.6.0 – v0.8.0）
 
 - **杜绝空结果假成功**：对所有声明了 `--json-schema` 的 `plan`、`review`、`run`、`continue`、`session_send`、`job_start`，统一校验 `structuredOutput` 是否缺失或违反 Schema。
-- **确定性权限拒绝不无效重试**：识别 headless 模式权限自动拒绝（`COMMAND_PERMISSION_AUTO_DENIED` / `TOOL_PERMISSION_AUTO_DENIED`）并标记 `retryable: false`，默认直接返回明确诊断与建议（绝不提权），需要时可在 `plan` 显式传 `allowDegradedOnPermissionDenied: true` 获取明确标记 `degraded: true` 的带假设降级计划；仅对临时性空输出或 Schema 无效执行最多 1 次安全重试。
-- **统一同步时间预算与 `runId` 反查**：同步调用默认启用 `syncBudgetMs = 45000`（留出外层约 55s MCP 超时余量），剩余预算不足时主动跳过重试，超时前主动返回结构化 `SYNC_BUDGET_EXCEEDED` 与 `runId`；支持通过 `status({ runId })` 或 `status({ correlationId })` 事后查询内部终态并确认零残留活跃任务。
+- **确定性 6 类失败显式归类（绝不混淆）**：
+  - `COMMAND_PERMISSION_AUTO_DENIED` / `TOOL_PERMISSION_AUTO_DENIED`：权限自动拒绝，`retryable: false`，默认不重试也不提权；需要时可在 `plan` 显式传 `allowDegradedOnPermissionDenied: true` 获取明确标记 `degraded: true` 的降级计划；
+  - `STRUCTURED_OUTPUT_MISSING` / `STRUCTURED_OUTPUT_INVALID`：非权限类临时空输出或 Schema 无效，在剩余预算充足时安全重试最多 1 次；
+  - `PRINT_TIMEOUT`：底层 `agy --print-timeout` 超时（`retryable: false`，保留 `rawExitCode`）；
+  - `SYNC_BUDGET_EXCEEDED`：外层 `syncBudgetMs` 预算到期主动中止（默认 `45000ms`）；
+  - `CLI_EXECUTION_ERROR`：其余非 0 退出或 CLI 内部报错。
+  - 运行 `npm run verify:failures` 可使用内置受控夹具一键复现全部失败分类与降级路径，无需等待模型随机触发。
+- **同步 vs 后台任务策略（推荐长 `plan`/`review` 走后台）**：
+  - 复杂代码库、大 diff 或高 effort 的 `plan`/`review` 耗时常接近 30–40 秒，**默认推荐走后台 `job_start`（配合 `mode="plan"`, `sandbox=true`, `jsonSchema`）**，从根本上避开外层 ~55 秒同步等待上限；
+  - 同步 `plan`/`review` 保留给短任务（受 `syncBudgetMs=45000` 约束）；若传入 `printTimeout > syncBudgetMs`，响应将附带 `warnings` 明确提醒（避免把 `printTimeout=10m` 误解为可同步跑 10 分钟）。
+- **统一 `runId` / `correlationId` 反查与 `status.plugin` 自检**：
+  - 同步执行（`run`/`continue`/`plan`/`review`）与后台 `job_start`/`job_poll`/`job_cancel` 均统一带 `runId` 并写入 `status.recentRuns`；
+  - `status` 顶层新增 `plugin`（含 `name`、`version`、`toolCount`、`exposedTools`、`orchestrationToolsRegistered`、`reloadHint`），方便客户端自检当前会话是否已刷新加载全部 17 个工具（含 `orch_start`）。
 - **工作区防越权本地核验**：`review` 的 `localVerification` 严格限制只检查位于 `cwd` / `addDirs` 内的文件，工作区外路径（及 symlink 逃逸）直接标记 `outsideWorkspace: true`、`lineCheck: "outside_workspace"`，绝不探测或读取工作区外文件。
 - **精确并发统计口径**：`status.concurrency` 显式提供 `totalCanceled`、`accountingInvariantOk`（保证 `totalStarted === active + totalCompleted + totalFailed + totalCanceled`）与按 `run` / `session` / `job` 分项统计的 `byKind`。
 
@@ -133,8 +144,11 @@
 # 从 GitHub 安装
 magpie plugin add github:yyscream/magpie-tools-agy
 
+# 更新到最新版本（更新后若已有长连接会话未看到新增工具如 orch_start，请重连 MCP 或新开会话刷新 tools/list）
+magpie plugin update
+
 # 查看已加载的 17 个工具（12 个基础工具 + 5 个可选 orch_* 编排工具）
-magpie plugin
+magpie plugin list --json
 
 # 可选配置默认参数
 magpie plugin options magpie-tools-agy '{"defaultSandbox":true,"maxConcurrentRuns":2}'

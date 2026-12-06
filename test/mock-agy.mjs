@@ -1086,6 +1086,37 @@ async function main() {
       await sleep(Number(sleepMatch[1]));
     }
 
+    if (prompt.includes("[PRINT_TIMEOUT]")) {
+      const timeoutEnvelope = {
+        conversation_id: `conv-timeout-${crypto.randomBytes(3).toString("hex")}`,
+        status: "ERROR",
+        response: "print timeout after 20s with the turn still in progress; the response is partial",
+        error: "print timeout after 20s with the turn still in progress; the response is partial",
+        duration_seconds: 20.0,
+        num_turns: 1,
+        usage: { input_tokens: 180, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 180 },
+      };
+      process.stdout.write(`${JSON.stringify(timeoutEnvelope)}\n`);
+      process.exit(3);
+    }
+
+    if (prompt.includes("[TOOL_PERM_DENIED_WRITE]")) {
+      process.stderr.write(
+        'jetski: no output produced — a tool required the "write" permission that headless mode cannot prompt for, so it was auto-denied.\n'
+      );
+      process.stdout.write(
+        `${JSON.stringify({
+          conversation_id: `conv-perm-write-${crypto.randomBytes(3).toString("hex")}`,
+          status: "SUCCESS",
+          response: "",
+          duration_seconds: 0.08,
+          num_turns: 1,
+          usage: { input_tokens: 140, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 140 },
+        })}\n`
+      );
+      return;
+    }
+
     if (prompt.includes("[FAIL]")) {
       const errEnvelope = {
         conversation_id: "",
