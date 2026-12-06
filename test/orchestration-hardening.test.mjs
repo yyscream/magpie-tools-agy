@@ -786,7 +786,7 @@ test("v0.10.0 F1+F3 扩展恢复：跨轮 token 超限后 resume(extraTokens) �
   });
 
   // 首轮 120 tokens < 1000 正常启动；第 2 轮返回 task-002 后累计 1220 >= 1000；
-  // 提交 task-002 报告时触发跨轮 budget_tokens_exhausted，再通过 resume(extraTokens) 恢复并推进至 completed
+  // P1-4：在派发第 2 轮非终态指令前即提前暂停并暂存 pendingResumeDirective，resume(extraTokens) 后直接下发 task-002，再报告 task-002 推进至 completed
   const started = await runtime.tools.orch_start.execute({
     goal: "[ORCH_HIGH_TOKEN_LATER] [ORCH_READONLY] Late token cap check",
     cwd: ROOT,
@@ -801,30 +801,32 @@ test("v0.10.0 F1+F3 扩展恢复：跨轮 token 超限后 resume(extraTokens) �
     taskId: "task-001",
     revision: 1,
     status: "done",
-    summary: "Stage 1 done",
+    summary: "Stage 1 done, 2nd turn hits token cap before dispatch",
     evidence: ["ev-1"],
   });
-  assert.equal(rep1.state, "awaiting_executor");
-  assert.equal(rep1.currentDirective.taskId, "task-002");
+  assert.equal(rep1.state, "paused");
+  assert.equal(rep1.pauseReason, "budget_tokens_exhausted");
+  assert.equal(rep1.currentDirective, null);
+  assert.equal(rep1.currentTaskStatus, "paused_before_dispatch");
   assert.ok(rep1.budget.totalTokensUsed >= 1000);
-
-  const rep2 = await runtime.tools.orch_report.execute({
-    orchestrationId: started.orchestrationId,
-    taskId: "task-002",
-    revision: 1,
-    status: "done",
-    summary: "Stage 2 done, triggers cross-turn token cap",
-    evidence: ["ev-2"],
-  });
-  assert.equal(rep2.state, "paused");
-  assert.equal(rep2.pauseReason, "budget_tokens_exhausted");
 
   const resumedTok = await runtime.tools.orch_control.execute({
     orchestrationId: started.orchestrationId,
     action: "resume",
     extraTokens: 2000,
   });
-  assert.equal(resumedTok.state, "completed");
+  assert.equal(resumedTok.state, "awaiting_executor");
+  assert.equal(resumedTok.currentDirective.taskId, "task-002");
+
+  const rep2 = await runtime.tools.orch_report.execute({
+    orchestrationId: started.orchestrationId,
+    taskId: "task-002",
+    revision: 1,
+    status: "done",
+    summary: "Stage 2 done after token expansion",
+    evidence: ["ev-2"],
+  });
+  assert.equal(rep2.state, "completed");
 
   // 另外验证 awaiting_executor 上 takeover -> currentTaskStatus='taken_over'
   const startedTake = await runtime.tools.orch_start.execute({

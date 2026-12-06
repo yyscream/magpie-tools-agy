@@ -1,48 +1,32 @@
-# Orchestration Protocol Rule — `magpie-tools-agy` (v4)
+# Orchestration Protocol Rule — `magpie-tools-agy` (v4 / v0.11.0+)
 
-> 仅当用户**明确要求进入“agy 主控模式”**时启用本协议。普通单次 `run` / `plan` / `review` / `session_*` / `job_*` 调用绝不自动升级为主控模式。
-
----
-
-## 1. 启用条件与角色分工
-
-- **默认关闭**：只有用户显式选择让 `agy` 担任任务主控时，才调用 `orch_start`。
-- **`agy`（主控者）**：运行在强制 `--mode plan --sandbox` 只读会话中，负责拆分阶段、派发单阶段指令、根据证据调整计划与判断阶段验收；**无本地写权限、不能提权、不能伪造测试或独立审查**。
-- **DSH 主智能体（执行负责人）**：负责本地校验指令是否符合契约、在单阶段内自主完成读/搜/改/测（必要时调度只读研究或测试子智能体）、拦截越界或错误指令，并回传结构化执行报告。
-- **独立审查者**：当发生实际工作区修改且 `requireIndependentReview: true`（默认开启）时，必须通过全新的 `review` 会话复核（严禁复用主控的 `conversationId`），并经本地核验后通过 `orch_report(independentReview=...)` 提交。
+> 仅当用户**明确要求进入“agy 主控模式”**时启用本协议。普通 `run` / `plan` / `review` / `session_*` / `job_*` 调用绝不自动升级为主控模式。
 
 ---
 
-## 2. 标准闭环流程（`orch_start` → `orch_report` → `orch_control`）
+## 1. 角色分工
 
-1. **启动契约（`orch_start`）**：
-   - 固定写入目标 `goal`、工作目录 `cwd`、`allowedPaths`、`writableScope`（无写需求保持 `readOnly: true`）、`forbiddenActions`、`acceptanceCriteria` 与预算（默认 `maxPhases=6`、`maxTaskRetries=2`、`maxNoProgressRounds=2`）。
-2. **校验与执行阶段（DSH 本地闭环）**：
-   - 检查 `currentDirective` 的 `scope`、`permissions`、`instruction` 与本地代码事实是否一致；
-   - 若指令与代码事实冲突或技术上错误：不要盲目执行，立即调用 `orch_report(..., status="rejected", summary=..., evidence=[...])`；
-   - 若编排器判定越界或主控输出 `needsApproval`（`state="awaiting_approval"`）：必须征得用户明确同意后再调用 `orch_control(action="approve")`，否则调用 `orch_control(action="reject_approval")`。
-3. **幂等回传报告与错误码（`orch_report`，v0.9.0 – v0.10.0 强化）**：
-   - 始终显式携带 `orchestrationId`、`taskId`、`revision`、`status`（`done | partial | blocked | rejected`）、`summary`、`evidence`、`artifacts`、`verification`、`modifiedFiles`、`scopeObserved`、`stepsExecuted`；
-   - 同 `orchestrationId` 下同一 `taskId + revision` 按规范化负载 SHA-256 严格判重：完全相同负载零开销重放并返回**当前最新实时状态**（`idempotentReplay: true`，同时在 `originalOutcome` 保留首次记录快照）；同键不同负载抛出 `ORCHESTRATION_IDEMPOTENCY_CONFLICT`；非当前指令抛出 `ORCHESTRATION_STALE_DIRECTIVE`；终态后新增报告抛出 `ORCHESTRATION_TERMINAL_STATE`；
-   - 单次 `partial` 且 `stepsExecuted=0` 且无新证据仅计入 `noProgressStreak` 而不虚增 `taskRetries`。
-4. **独立验收、终态审计与收尾**：
-   - 当 `state === "awaiting_independent_review"` 时，使用普通 `review` 工具发起**独立新会话**审查 `recordedMutations` / diff，经本地逐条核验后再提交 `orch_report(independentReview={ ..., verifiedByExecutor: true })`；
-   - 正常完成、阻断与取消路径会按序记录 `orchestration_completed` / `orchestration_blocked` / `orchestration_canceled` → `orchestrator_session_closed` 审计事件；`reject_approval` 退回主控前会明确记录 `synthetic_report_dispatched`；需要查看单阶段明细证据时调用 `orch_events({ orchestrationId, includeEvidence: true })`。
+- **`agy`（主控者）**：运行在 `--mode plan --sandbox` 只读流式会话中，负责拆阶段、给单阶段指令、看证据调整计划和判定验收；无本地写权限，也不能提权或伪造审查。
+- **DSH（执行负责人）**：校验指令范围与代码事实，完成阶段任务与测试，如实回传结构化报告；发生工作区写入且 `requireIndependentReview=true` 时，必须发起全新 `review` 会话复核（禁止复用主控 `conversationId`）再提交 `orch_report(independentReview=...)`。
 
 ---
 
-## 3. 安全、崩溃恢复与控制命令（`orch_control`）
+## 2. 状态机与 `advancing` 异步推进
 
-- **暂停 / 恢复**：`orch_control(action="pause" | "resume")`；预算/熔断暂停会返回完整 `pauseReasons[]`，恢复时需传入对应扩容参数（`extraPhases`、`extraTaskRetries`、`extraExecutorSteps`、`extraTokens`、`extraDurationMs`、`resetNoProgress=true`），未解除限制时拒绝打开会话并抛出 `ORCHESTRATION_BUDGET_STILL_EXHAUSTED`，解除后自动向主控续发待处理报告并派发下一阶段指令。
-- **取消 / 接管**：`orch_control(action="cancel" | "takeover")` 会立刻停止派发并释放主控 warm session，但**不自动回滚已发生的修改**，必须如实核对返回的 `recordedMutations`；终态重复调用返回 `idempotentNoop: true`。
-- **中断重启恢复**：若进程重启时仍有 `in_flight` 任务，状态自动变为 `needs_reconciliation`。**严禁直接重放原任务**，必须先检查工作区与磁盘状态，再调用 `orch_control(action="reconcile", reconciliationOutcome="completed" | "not_executed" | "partial")`。
-
----
-
-## 4. 效果评估建议（对比单智能体基线）
-
-启用主控模式处理复杂任务时，建议对照以下指标评估收益是否大于编排成本：
-- 任务成功率与测试通过率；
-- 人工接管/纠正次数、无效审查发现数与越权拦截次数；
-- 重复动作与无进展轮数；
-- 总轮数、token（含缓存命中）、耗时与回滚/返工成本。
+1. **防 55s 超时（`syncWaitMs` + `orch_status(waitMs)`）**：
+   - `orch_start`、`orch_report`、`orch_control(resume/reject_approval)` 默认等待 `syncWaitMs = 42000`；
+   - 若超时模型仍在思考，工具会返回 `state = "advancing"` 且后台保留进程继续推进；此时调用 `orch_status({ orchestrationId, waitMs: 30000 })` 长轮询直到进入 `awaiting_executor` / `awaiting_approval` / `paused` / 终态，或随时 `cancel` / `takeover` 中止。
+   - 若进程意外中断在 `advancing` / `running`，重启重载后会安全转为 `paused (process_restarted_while_advancing)`，可直接 `resume`。
+2. **报告幂等、契约检查与字段定义**：
+   - 必须传 `orchestrationId`、`taskId`、`revision`、`status`（`done | partial | blocked | rejected`）、`summary`、`evidence`、`artifacts`、`verification`、`modifiedFiles`、`scopeObserved`、`stepsExecuted`。
+   - `orch_report` 按规范化负载 SHA-256 对 `(taskId, revision)` 与 `independentReview` 判重：完全相同负载返回**最新实时状态**（`idempotentReplay: true`，首次快照在 `originalOutcome`）；同键异载抛出 `ORCHESTRATION_IDEMPOTENCY_CONFLICT`。
+   - `readOnly=true` 下声明非空 `modifiedFiles`、`writableScope` 外修改或 `scopeObserved=false` 会拦截进入 `paused (contract_scope_violation)`。
+   - 字段精确口径：
+     - `currentTaskStatus`：反映当前阶段真实语义（`in_flight` / `awaiting_approval` / `completed` / `partial` / `rejected` / `blocked` / `paused_before_dispatch` / `reconciling` / `canceled` / `taken_over`；其中 pre-dispatch 取消显示 `canceled` / `taken_over`，若上一阶段已处于 `partial`/`rejected` 后再取消则保留该阶段最后结果状态）。
+     - `budget.taskAttempts`：该 `taskId` 提交报告的总次数（含 `done`）；`budget.taskNonDoneAttempts`：非 `done` 提交次数；`budget.taskRetries`：扣除“首次零步零证据 `partial`”后的实际重试次数。
+3. **暂停恢复、审批与崩溃核验**：
+   - `orch_control(action="resume")` 支持 `extraPhases`、`extraTaskRetries`、`extraExecutorSteps`、`extraTokens`、`extraDurationMs`（扣除暂停耗时后的有效活跃时长 `activeElapsedMs`）、`resetNoProgress=true`。未解除全部 `pauseReasons[]` 时会拒绝开门禁并抛 `ORCHESTRATION_BUDGET_STILL_EXHAUSTED`。
+   - `reject_approval` 与独立审查退回在发往主控前均记录 `synthetic_report_dispatched`。
+   - 进程重启若存在 `in_flight` 任务，状态转为 `needs_reconciliation`；须先核验工作区后调用 `orch_control(action="reconcile", reconciliationOutcome="completed" | "not_executed" | "partial")`。
+   - `cancel` / `takeover` 释放会话但不自动回滚已发生修改；终态重复调用返回 `idempotentNoop: true`。
+   - 超 200 条历史事件时，`orch_events` 自动从 `.events.ndjson` 按 `sinceSeq` 回读。

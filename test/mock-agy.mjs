@@ -829,14 +829,52 @@ async function handleStreamSession(flags) {
         await sleep(5_100);
       }
 
+      if (
+        (fullContextIncludes(history, content, "[ORCH_SLOW_RESUME]") && (flags.conversation || turns >= 1)) ||
+        fullContextIncludes(history, content, "[ORCH_SLOW_ALL]")
+      ) {
+        await sleep(1_500);
+      }
+
       turns += 1;
       history.push(content);
-      const tokenDelta = fullContextIncludes(history, content, "[ORCH_HIGH_TOKEN]")
-        ? 1100
-        : fullContextIncludes(history, content, "[ORCH_HIGH_TOKEN_LATER]") && turns >= 2
+
+      if (
+        fullContextIncludes(history, content, "[ORCH_CRASH_ONCE_ON_REPORT]") &&
+        turns === 2 &&
+        !flags.conversation &&
+        content.includes("Executor stage report received")
+      ) {
+        process.stderr.write("Simulated crash on orchestrator turn 2\n");
+        process.exit(1);
+      }
+
+      if (
+        fullContextIncludes(history, content, "[ORCH_CRASH_ON_RECONNECT]") &&
+        flags.conversation
+      ) {
+        process.stderr.write("Simulated crash on orchestrator resume\n");
+        process.exit(1);
+      }
+
+      if (
+        fullContextIncludes(history, content, "[ORCH_RECONNECT_CUMULATIVE_TOKENS]") &&
+        turns === 1
+      ) {
+        if (flags.conversation) {
+          // 模拟 CLI 重连后从上次会话累计 1000 起算，本轮只新增 120
+          totalTokens = 1120;
+        } else {
+          totalTokens = 1000;
+        }
+      } else {
+        const tokenDelta = fullContextIncludes(history, content, "[ORCH_HIGH_TOKEN]")
           ? 1100
-          : 120;
-      totalTokens += tokenDelta;
+          : fullContextIncludes(history, content, "[ORCH_HIGH_TOKEN_LATER]") && turns >= 2
+            ? 1100
+            : 120;
+        totalTokens += tokenDelta;
+      }
 
       const orchTurn = buildMockOrchestrationTurn({ content, history, turns, schema });
       const structuredOutput = orchTurn ? orchTurn.structuredOutput : undefined;

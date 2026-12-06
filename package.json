@@ -1,6 +1,6 @@
 {
   "name": "magpie-tools-agy",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Zero-dependency, ToS-compliant Magpie Tools plugin and standalone MCP stdio server exposing local official Antigravity CLI (agy) subagent and brain capabilities.",
   "type": "module",
   "main": "./index.mjs",
@@ -66,8 +66,9 @@
     }
   },
   "scripts": {
-    "test": "node --test test/plugin-contract.test.mjs test/tools-basic.test.mjs test/sessions.test.mjs test/jobs.test.mjs test/hardening.test.mjs test/review-verifier.test.mjs test/failure-classification.test.mjs test/orchestration.test.mjs test/orchestration-hardening.test.mjs test/mcp-stdio.test.mjs",
+    "test": "node --test test/plugin-contract.test.mjs test/tools-basic.test.mjs test/sessions.test.mjs test/jobs.test.mjs test/hardening.test.mjs test/review-verifier.test.mjs test/failure-classification.test.mjs test/orchestration.test.mjs test/orchestration-hardening.test.mjs test/orchestration-resilience.test.mjs test/mcp-stdio.test.mjs",
     "verify:failures": "node ./scripts/verify-failure-matrix.mjs",
+    "verify:orchestration": "node ./scripts/verify-orchestration-matrix.mjs",
     "mcp": "node ./bin/mcp-stdio.mjs"
   },
   "files": [
