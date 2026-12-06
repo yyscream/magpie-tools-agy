@@ -104,7 +104,7 @@
 | 主控编排（可选） | `orch_report` | 幂等回传阶段报告 / 独立审查结果 | 校验 `(taskId, revision)` 幂等、记录 `recordedMutations` 与 `stepsExecuted`、预算防循环与独立审查门禁 |
 | 主控编排（可选） | `orch_status` | 本地原子状态文件 + 崩溃恢复检测 | 查看主控状态、在途任务、待审批门禁与重启 `needs_reconciliation` 提示 |
 | 主控编排（可选） | `orch_control` | 生命周期控制 | 支持 `pause`、`resume`、`approve`、`reject_approval`、`cancel`、`takeover`、`reconcile`（取消明确不回滚） |
-| 主控编排（可选） | `orch_events` | 有界事件流与稳定引用 | 分页查询编排事件、`artifacts` 与 `recordedMutations` |
+| 主控编排（可选） | `orch_events` | 有界事件流与稳定引用 | 分页查询编排事件、`artifacts` 与 `recordedMutations`；顶层与每条事件自带 `label` / `correlationId` 及真实非空 `conversationId` |
 
 ### 5. 可选主控与多智能体协作编排层（v0.5.0）
 

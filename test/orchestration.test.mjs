@@ -681,3 +681,89 @@ test("v6 §3.2：maxExecutorSteps 与 stepsExecuted 执行步数预算熔断", a
   assert.equal(paused.budget.executorStepsUsed, 3);
   assert.equal(paused.sessionActive, false);
 });
+
+test("v8 P2：冷启动延迟 init 场景下 orchestrator_session_opened 携带真实非空 conversationId，且 orch_events 顶层与事件逐条绑定 label/correlationId", async (t) => {
+  const { runtime, logDir, stateDir } = makeRuntime();
+  t.after(async () => {
+    await runtime.shutdown();
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+
+  const started = await runtime.tools.orch_start.execute({
+    goal: "[ORCH_READONLY] Delayed init conversationId & event audit check",
+    cwd: ROOT,
+    agent: "delayed-init-session",
+    label: "v8-event-binding",
+    correlationId: "corr-v8-event-001",
+    readOnly: true,
+    requireIndependentReview: false,
+  });
+
+  assert.equal(started.state, "awaiting_executor");
+  assert.ok(started.conversationId && started.conversationId.length > 0);
+  assert.equal(started.label, "v8-event-binding");
+  assert.equal(started.correlationId, "corr-v8-event-001");
+
+  const r1 = await runtime.tools.orch_report.execute({
+    orchestrationId: started.orchestrationId,
+    taskId: "task-001",
+    revision: 1,
+    status: "done",
+    summary: "Phase 1 checked",
+    evidence: ["package.json verified"],
+    stepsExecuted: 1,
+  });
+  assert.equal(r1.state, "awaiting_executor");
+
+  await runtime.tools.orch_report.execute({
+    orchestrationId: started.orchestrationId,
+    taskId: "task-002",
+    revision: 1,
+    status: "done",
+    summary: "Phase 2 verified",
+    evidence: ["index.mjs verified"],
+    stepsExecuted: 1,
+  });
+
+  const evts = await runtime.tools.orch_events.execute({
+    orchestrationId: started.orchestrationId,
+    sinceSeq: 0,
+    limit: 50,
+  });
+
+  // 1. 顶层信封必须携带 label、correlationId、sessionId、conversationId
+  assert.equal(evts.orchestrationId, started.orchestrationId);
+  assert.equal(evts.label, "v8-event-binding");
+  assert.equal(evts.correlationId, "corr-v8-event-001");
+  assert.equal(evts.conversationId, started.conversationId);
+  assert.equal(evts.resolvedModel, started.resolvedModel);
+  assert.equal(evts.resolvedEffort, started.resolvedEffort);
+
+  // 2. orchestrator_session_opened 事件必须存在、在首条 directive_received 之前，且带真实非空 conversationId
+  const openedIdx = evts.events.findIndex((e) => e.type === "orchestrator_session_opened");
+  const firstDirIdx = evts.events.findIndex((e) => e.type === "directive_received");
+  assert.ok(openedIdx >= 1, "orchestrator_session_opened should be recorded after orchestration_created");
+  assert.ok(firstDirIdx > openedIdx, "orchestrator_session_opened must precede directive_received");
+  const openedEvt = evts.events[openedIdx];
+  assert.equal(openedEvt.sessionId, started.sessionId);
+  assert.equal(openedEvt.conversationId, started.conversationId);
+  assert.notEqual(openedEvt.conversationId, "");
+
+  // 3. 每条审计事件均独立携带 orchestrationId / label / correlationId
+  for (const e of evts.events) {
+    assert.equal(e.orchestrationId, started.orchestrationId);
+    assert.equal(e.label, "v8-event-binding");
+    assert.equal(e.correlationId, "corr-v8-event-001");
+  }
+
+  // 4. 磁盘 NDJSON 持久化日志与内存完全一致
+  const ndjsonLines = fs
+    .readFileSync(path.join(stateDir, `${started.orchestrationId}.events.ndjson`), "utf8")
+    .trim()
+    .split(/\r?\n/)
+    .map((line) => JSON.parse(line));
+  const diskOpened = ndjsonLines.find((e) => e.type === "orchestrator_session_opened");
+  assert.equal(diskOpened?.conversationId, started.conversationId);
+  assert.equal(diskOpened?.label, "v8-event-binding");
+  assert.equal(diskOpened?.correlationId, "corr-v8-event-001");
+});

@@ -8,6 +8,7 @@ import { createAgyRuntime } from "../lib/plugin.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
+const PKG = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
 const MOCK_AGY = path.join(__dirname, "mock-agy.mjs");
 
 function makeRuntime(extraOptions = {}) {
@@ -141,8 +142,8 @@ test("v7 §3 & §5：status.plugin 自检、printTimeout > syncBudgetMs 警告�
 
   // 1. status.plugin 清晰暴露版本与实际已注册工具列表
   const stA = await rtDefault.tools.status.execute({});
-  assert.equal(stA.plugin.name, "magpie-tools-agy");
-  assert.equal(stA.plugin.version, "0.8.0");
+  assert.equal(stA.plugin.name, PKG.name);
+  assert.equal(stA.plugin.version, PKG.version);
   assert.equal(stA.plugin.toolCount, 17);
   assert.equal(stA.plugin.orchestrationToolsRegistered, true);
   assert.ok(stA.plugin.exposedTools.includes("orch_start"));

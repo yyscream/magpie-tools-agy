@@ -672,6 +672,7 @@ function buildMockOrchestrationTurn({ content, history, turns, schema }) {
 async function handleStreamSession(flags) {
   const convId = flags.conversation || `conv-stream-${crypto.randomBytes(4).toString("hex")}`;
   const schema = parseSchema(flags.jsonSchema);
+  const delayedInit = flags.agent === "delayed-init-session";
   const initPayload = {
     event: "init",
     conversation_id: convId,
@@ -683,7 +684,10 @@ async function handleStreamSession(flags) {
       ...(flags.agent ? { agent: flags.agent } : {}),
     },
   };
-  process.stdout.write(`${JSON.stringify(initPayload)}\n`);
+  let initSent = !delayedInit;
+  if (initSent) {
+    process.stdout.write(`${JSON.stringify(initPayload)}\n`);
+  }
 
   let buffer = "";
   let turns = 0;
@@ -753,6 +757,11 @@ async function handleStreamSession(flags) {
       const sleepMatch = content.match(/\[SLEEP:(\d+)\]/);
       if (sleepMatch) {
         await sleep(Number(sleepMatch[1]));
+      }
+
+      if (!initSent) {
+        initSent = true;
+        process.stdout.write(`${JSON.stringify(initPayload)}\n`);
       }
 
       turns += 1;
