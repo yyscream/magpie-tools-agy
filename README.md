@@ -103,7 +103,7 @@
 | 主控编排（可选） | `orch_start` | 独立只读 `stream-json` + `--json-schema` | 显式启用 v4 主控闭环，固化契约与预算（含 `maxExecutorSteps`）并派发首轮阶段指令（默认不主动激活） |
 | 主控编排（可选） | `orch_report` | 幂等回传阶段报告 / 独立审查结果 | 校验 `(orchestrationId, taskId, revision)` 幂等与内容 SHA-256 冲突检测（Single-Flight）、记录 `recordedMutations` 与 `stepsExecuted` |
 | 主控编排（可选） | `orch_status` | 本地原子状态文件 + 崩溃恢复检测 | 查看主控状态、在途任务、待审批门禁、单调 `updatedAt`/`lastEventAt` 与重启 `needs_reconciliation` 提示 |
-| 主控编排（可选） | `orch_control` | 生命周期控制 | 支持 `pause`、`resume`、`approve`、`reject_approval`、`cancel`、`takeover`、`reconcile`（取消明确不回滚） |
+| 主控编排（可选） | `orch_control` | 生命周期控制 | 支持 `pause`、`resume`（含 `extraPhases`/`extraTaskRetries`/`extraExecutorSteps`/`extraTokens`/`extraDurationMs`/`resetNoProgress` 扩容闭环）、`approve`、`reject_approval`、`cancel`、`takeover`、`reconcile`（取消明确不回滚，终态重复取消返回 `idempotentNoop: true`） |
 | 主控编排（可选） | `orch_events` | 有界事件流与稳定引用 | 分页查询编排事件（含 `orchestration_completed`/`orchestrator_session_closed`、`security` 快照、`reportSummary`/`reportSha256`/`reportRef`），支持 `includeEvidence=true` |
 
 ### 5. 可选主控与多智能体协作编排层（v0.5.0）
@@ -111,8 +111,9 @@
 - **完全独立且兼容**：普通 12 个基础工具（`run`、`continue`、`plan`、`review`、`session_*`、`job_*`、`discover`、`status`）的行为与响应语义 100% 不变；仅在显式调用 `orch_start` 时进入主控编排闭环（可通过 `allowOrchestration: false` 彻底关闭）。
 - **双层闭环 + 单写边界**：`agy` 在 `--mode plan --sandbox` 只读热会话中按阶段指挥，DSH 主智能体在本地校验指令、执行范围改动与测试并回传结构化证据；越界写入、禁用操作或 `needsApproval` 自动进入 `awaiting_approval` 审批门禁。
 - **持久化、崩溃恢复与独立审查**：每次在途任务意图原子落盘，进程重启后未确认的 `in_flight` 任务自动标记为 `needs_reconciliation`，须经 `orch_control(action="reconcile")` 核验后再继续；发生工作区修改后默认必须经过独立 `review` 会话复核（禁止复用主控 `conversationId`）才可完成。
-- **P1 幂等与协议错误码（v0.9.0）**：`orch_report` 对同 `orchestrationId` 下 `(taskId, revision)` 启用 Single-Flight 串行化与规范化 SHA-256 校验——精确相同负载零开销重放（不调用 `agy`、不推进、不刷新 `updatedAt`），同键不同负载抛出 `ORCHESTRATION_IDEMPOTENCY_CONFLICT`；过期/非当前指令抛出 `ORCHESTRATION_STALE_DIRECTIVE`；终态后新增报告抛出 `ORCHESTRATION_TERMINAL_STATE`。
-- **完整审计事件与单调时间戳（v0.9.0）**：事件流现包含实际生效 `security` 快照（`orchestration_created` & `orchestrator_session_opened`）、脱敏报告摘要与 `reportSha256` / `reportRef`（支持 `orch_events({ includeEvidence: true })` 按需拉取）、以及终态闭环事件（`orchestration_completed` / `orchestration_blocked` / `orchestration_canceled` → `orchestrator_session_closed` / `orchestrator_session_close_failed`），且保证 `updatedAt >= lastEventAt`。兼容读取 `0.8.0`/`0.8.1` 历史持久化文件而不篡改旧事件。
+- **P1 幂等、实时重放与协议错误码（v0.9.0 – v0.10.0）**：`orch_report` 对同 `orchestrationId` 下 `(taskId, revision)` 启用 Single-Flight 串行化与规范化 SHA-256 校验——精确相同负载零开销重放（不调用 `agy`、不推进、不写事件）并返回**当前最新实时状态**（`idempotentReplay: true` + `originalOutcome` 保留首次记录快照），同键不同负载抛出 `ORCHESTRATION_IDEMPOTENCY_CONFLICT`；过期/非当前指令抛出 `ORCHESTRATION_STALE_DIRECTIVE`；终态后新增报告抛出 `ORCHESTRATION_TERMINAL_STATE`。
+- **预算/熔断恢复闭环与首轮门禁（v0.10.0）**：`orch_start` 首轮即超 `maxTotalTokens` / `maxDurationMs` 会直接安全 `paused` 而不派发 `awaiting_executor`；多原因同时命中时返回全量 `pauseReasons[]`；`orch_control(action="resume")` 支持 `extraPhases` / `extraTaskRetries` / `extraExecutorSteps` / `extraTokens` / `extraDurationMs` / `resetNoProgress`，未解除限制时抛 `ORCHESTRATION_BUDGET_STILL_EXHAUSTED`，解除后自动向主控续发待处理报告并直接派发下一指令。
+- **完整审计事件与单调时间戳（v0.9.0 – v0.10.0）**：事件流现包含实际生效 `security` 快照（`orchestration_created` & `orchestrator_session_opened`）、脱敏报告摘要与 `reportSha256` / `reportRef`（支持 `orch_events({ includeEvidence: true })` 按需拉取）、`reject_approval` / 独立审查退回前的 `synthetic_report_dispatched` 审计事件、以及终态闭环事件（`orchestration_completed` / `orchestration_blocked` / `orchestration_canceled` → `orchestrator_session_closed` / `orchestrator_session_close_failed`），且保证 `updatedAt >= lastEventAt`。兼容读取 `0.8.0`/`0.8.1`/`0.9.0` 历史持久化文件而不篡改旧事件。
 - **DSH / 外层控制器接入约定**：自动循环推进由 DSH 侧主控制器调用 `orch_start` → 校验指令权限与范围 → 本地执行并采集证据 → 调用 `orch_report` / `orch_control` 完成；若仅手动调用普通 `session_open` / `session_send`，状态中的 `session.orchestrationId` 会保持为 `null`。
 
 ---

@@ -137,7 +137,11 @@ test("v0.9.0 P1：幂等冲突 / 过期指令 / 终态后报告错误码与 Sing
 
   const diskReplay = await rt2.tools.orch_report.execute(reportPayload);
   assert.equal(diskReplay.idempotentReplay, true);
-  assert.equal(diskReplay.budget.phasesUsed, 2);
+  // F2：重放旧键应返回实时终态（completed, phasesUsed=3），并在 originalOutcome 中保留首次记录快照
+  assert.equal(diskReplay.state, "completed");
+  assert.equal(diskReplay.budget.phasesUsed, 3);
+  assert.equal(diskReplay.originalOutcome.state, "awaiting_executor");
+  assert.equal(diskReplay.originalOutcome.phasesUsed, 2);
 
   await assert.rejects(
     () => rt2.tools.orch_report.execute({ ...reportPayload, summary: "Tamper after restart" }),
@@ -360,7 +364,7 @@ test("v0.9.0 审批/预算/恢复全矩阵：requireApprovalFor、maxTaskRetries
   assert.equal(approved.state, "awaiting_executor");
   await runtime.tools.orch_control.execute({ orchestrationId: reqAppr.orchestrationId, action: "cancel" });
 
-  // 2. maxTaskRetries=0 -> partial 报告立即触发 budget_task_retries_exhausted
+  // 2. maxTaskRetries=0 -> rejected 报告立即触发 budget_task_retries_exhausted，并可通过 extraTaskRetries 恢复推进
   const retryCap = await runtime.tools.orch_start.execute({
     goal: "[ORCH_READONLY] maxTaskRetries cap check",
     cwd: ROOT,
@@ -370,52 +374,51 @@ test("v0.9.0 审批/预算/恢复全矩阵：requireApprovalFor、maxTaskRetries
     orchestrationId: retryCap.orchestrationId,
     taskId: "task-001",
     revision: 1,
-    status: "partial",
-    summary: "Partial output triggers retry budget exhaustion",
-    evidence: ["partial evidence"],
+    status: "rejected",
+    summary: "Rejected instruction triggers retry budget exhaustion",
+    evidence: ["rejected evidence"],
   });
   assert.equal(pausedByRetry.state, "paused");
   assert.equal(pausedByRetry.pauseReason, "budget_task_retries_exhausted");
+  assert.equal(pausedByRetry.currentTaskStatus, "rejected");
   assert.equal(pausedByRetry.sessionActive, false);
+  await runtime.tools.orch_control.execute({ orchestrationId: retryCap.orchestrationId, action: "cancel" });
 
-  // 3. maxTotalTokens=1000 阈值独立触发 budget_tokens_exhausted
+  // 3. F3：maxTotalTokens=1000 首轮即超过阈值，应在 orch_start 首轮直接安全 paused 而不派发 awaiting_executor
   const tokCap = await runtime.tools.orch_start.execute({
-    goal: "[ORCH_HIGH_TOKEN] [ORCH_READONLY] maxTotalTokens cap check",
+    goal: "[ORCH_HIGH_TOKEN] [ORCH_READONLY] maxTotalTokens first-turn cap check",
     cwd: ROOT,
     maxTotalTokens: 1000,
     maxPhases: 8,
   });
-  const tokPhase2 = await runtime.tools.orch_report.execute({
-    orchestrationId: tokCap.orchestrationId,
-    taskId: "task-001",
-    revision: 1,
-    status: "done",
-    summary: "Phase 1 (1100 >= 1000)",
-    evidence: ["ok"],
-  });
-  assert.equal(tokPhase2.state, "paused");
-  assert.equal(tokPhase2.pauseReason, "budget_tokens_exhausted");
-  assert.ok(tokPhase2.budget.totalTokensUsed >= 1000);
-  assert.equal(tokPhase2.sessionActive, false);
+  assert.equal(tokCap.state, "paused");
+  assert.equal(tokCap.pauseReason, "budget_tokens_exhausted");
+  assert.deepEqual(tokCap.pauseReasons, ["budget_tokens_exhausted"]);
+  assert.equal(tokCap.currentDirective, null);
+  assert.ok(tokCap.budget.totalTokensUsed >= 1000);
+  assert.equal(tokCap.sessionActive, false);
 
-  // 3b. maxDurationMs=5000 独立触发 budget_duration_exhausted
+  const tokResumed = await runtime.tools.orch_control.execute({
+    orchestrationId: tokCap.orchestrationId,
+    action: "resume",
+    extraTokens: 2000,
+  });
+  assert.equal(tokResumed.state, "awaiting_executor");
+  assert.equal(tokResumed.currentDirective.taskId, "task-001");
+  await runtime.tools.orch_control.execute({ orchestrationId: tokCap.orchestrationId, action: "cancel" });
+
+  // 3b. F3：maxDurationMs=5000 首轮超过墙钟时长阈值，同样首轮直接 paused
   const durCap = await runtime.tools.orch_start.execute({
-    goal: "[ORCH_SLOW_DURATION] [ORCH_READONLY] maxDurationMs cap check",
+    goal: "[ORCH_SLOW_DURATION] [ORCH_READONLY] maxDurationMs first-turn cap check",
     cwd: ROOT,
     maxDurationMs: 5_000,
     maxPhases: 8,
   });
-  const durPaused = await runtime.tools.orch_report.execute({
-    orchestrationId: durCap.orchestrationId,
-    taskId: "task-001",
-    revision: 1,
-    status: "done",
-    summary: "Exceeded 5000ms wall-clock budget",
-    evidence: ["ok"],
-  });
-  assert.equal(durPaused.state, "paused");
-  assert.equal(durPaused.pauseReason, "budget_duration_exhausted");
-  assert.equal(durPaused.sessionActive, false);
+  assert.equal(durCap.state, "paused");
+  assert.equal(durCap.pauseReason, "budget_duration_exhausted");
+  assert.equal(durCap.currentDirective, null);
+  assert.equal(durCap.sessionActive, false);
+  await runtime.tools.orch_control.execute({ orchestrationId: durCap.orchestrationId, action: "cancel" });
 
   // 4. 崩溃恢复 not_executed 与 partial 两条独立路径
   const cr1 = await runtime.tools.orch_start.execute({
@@ -586,4 +589,253 @@ test("v0.9.0 审批/预算/恢复全矩阵：requireApprovalFor、maxTaskRetries
       }),
     (err) => err.code === "ORCHESTRATION_IDEMPOTENCY_CONFLICT"
   );
+});
+
+test("v0.10.0 F1+F2+R1+R3：预算暂停 resume 闭环派发新指令、未扩容拒绝恢复、多原因 pauseReasons、实时重放与终态 no-op", async (t) => {
+  const { runtime, logDir } = makeRuntime();
+  t.after(async () => {
+    await runtime.shutdown();
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+
+  // 1. 同时触发 budget_phases_exhausted + budget_executor_steps_exhausted（R1）
+  const started = await runtime.tools.orch_start.execute({
+    goal: "[ORCH_READONLY] F1 resume dispatch & F2 live replay & R1/R3 check",
+    cwd: ROOT,
+    maxPhases: 1,
+    maxExecutorSteps: 1,
+    requireIndependentReview: false,
+  });
+  assert.equal(started.state, "awaiting_executor");
+  assert.equal(started.currentDirective.taskId, "task-001");
+
+  const report1 = {
+    orchestrationId: started.orchestrationId,
+    taskId: "task-001",
+    revision: 1,
+    status: "done",
+    summary: "Stage 1 finished",
+    evidence: ["ev-stage-1"],
+    stepsExecuted: 1,
+  };
+  const paused = await runtime.tools.orch_report.execute(report1);
+  assert.equal(paused.state, "paused");
+  assert.equal(paused.pauseReason, "budget_phases_exhausted");
+  assert.deepEqual(paused.pauseReasons, ["budget_phases_exhausted", "budget_executor_steps_exhausted"]);
+  assert.equal(paused.sessionActive, false);
+
+  // 2. 只传 extraPhases 未解除 executorSteps 限制 -> 抛 ORCHESTRATION_BUDGET_STILL_EXHAUSTED 且绝不开空闲 session
+  await assert.rejects(
+    () =>
+      runtime.tools.orch_control.execute({
+        orchestrationId: started.orchestrationId,
+        action: "resume",
+        extraPhases: 2,
+      }),
+    (err) =>
+      err.code === "ORCHESTRATION_BUDGET_STILL_EXHAUSTED" &&
+      err.details?.pauseReasons?.includes("budget_executor_steps_exhausted")
+  );
+  assert.equal(runtime.sessionManager.snapshot().activeCount, 0);
+
+  // 3. F1：同时传 extraPhases + extraExecutorSteps -> 恢复后直接向主控送出待续报告并派发 task-002
+  const resumed = await runtime.tools.orch_control.execute({
+    orchestrationId: started.orchestrationId,
+    action: "resume",
+    extraPhases: 3,
+    extraExecutorSteps: 5,
+  });
+  assert.equal(resumed.state, "awaiting_executor");
+  assert.equal(resumed.currentDirective.taskId, "task-002");
+  assert.equal(resumed.currentTaskStatus, "in_flight");
+  assert.equal(resumed.sessionActive, true);
+  assert.deepEqual(resumed.pauseReasons, []);
+
+  // 4. F2：在 resume 之后重放 task-001:1 -> 返回最新实时 state='awaiting_executor' 与 task-002，而非旧 paused 快照
+  const replayAfterResume = await runtime.tools.orch_report.execute(report1);
+  assert.equal(replayAfterResume.idempotentReplay, true);
+  assert.equal(replayAfterResume.state, "awaiting_executor");
+  assert.equal(replayAfterResume.currentDirective.taskId, "task-002");
+  assert.equal(replayAfterResume.sessionId, resumed.sessionId);
+  assert.equal(replayAfterResume.latestEventSeq, resumed.latestEventSeq);
+  assert.equal(replayAfterResume.originalOutcome.state, "paused");
+  assert.equal(replayAfterResume.originalOutcome.pauseReason, "budget_phases_exhausted");
+
+  // 5. 提交 task-002 推进至 completed 并测试终态后重放 & 终态 cancel no-op (R3)
+  const completed = await runtime.tools.orch_report.execute({
+    orchestrationId: started.orchestrationId,
+    taskId: "task-002",
+    revision: 1,
+    status: "done",
+    summary: "Stage 2 finished",
+    evidence: ["ev-stage-2"],
+    stepsExecuted: 1,
+  });
+  assert.equal(completed.state, "completed");
+  assert.equal(completed.sessionActive, false);
+  assert.equal(runtime.sessionManager.snapshot().activeCount, 0);
+
+  const replayAfterCompleted = await runtime.tools.orch_report.execute(report1);
+  assert.equal(replayAfterCompleted.idempotentReplay, true);
+  assert.equal(replayAfterCompleted.state, "completed");
+  assert.ok(replayAfterCompleted.finishedAt);
+
+  const seqBeforeNoop = completed.latestEventSeq;
+  const noopCancel = await runtime.tools.orch_control.execute({
+    orchestrationId: started.orchestrationId,
+    action: "cancel",
+  });
+  assert.equal(noopCancel.state, "completed");
+  assert.equal(noopCancel.idempotentNoop, true);
+  assert.equal(noopCancel.noopReason, "already_in_terminal_state_completed");
+  assert.equal(noopCancel.latestEventSeq, seqBeforeNoop);
+});
+
+test("v0.10.0 F4+F5+F6+R2：currentTaskStatus 精确语义、partial 零步不消耗 taskRetries、approval-required 无噪音违规与 reject_approval 合成审计事件", async (t) => {
+  const { runtime, logDir } = makeRuntime({ maxActiveOrchestrations: 4 });
+  t.after(async () => {
+    await runtime.shutdown();
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+
+  // 1. F5：单次 partial + stepsExecuted=0 + 无新证据 -> 触发 no_progress_detected，而 taskRetries['task-001'] 保持 0
+  const zeroPartial = await runtime.tools.orch_start.execute({
+    goal: "[ORCH_READONLY] Zero-progress partial decoupling check",
+    cwd: ROOT,
+    maxNoProgressRounds: 1,
+    maxTaskRetries: 1,
+  });
+  const pausedNoProg = await runtime.tools.orch_report.execute({
+    orchestrationId: zeroPartial.orchestrationId,
+    taskId: "task-001",
+    revision: 1,
+    status: "partial",
+    summary: "No tools executed yet",
+    evidence: [],
+    stepsExecuted: 0,
+  });
+  assert.equal(pausedNoProg.state, "paused");
+  assert.equal(pausedNoProg.pauseReason, "no_progress_detected");
+  assert.equal(pausedNoProg.currentTaskStatus, "partial");
+  assert.equal(pausedNoProg.budget.taskRetries["task-001"] ?? 0, 0);
+  assert.equal(pausedNoProg.budget.taskAttempts["task-001"], 1);
+
+  // resetNoProgress=true 恢复继续推进
+  const resumedNoProg = await runtime.tools.orch_control.execute({
+    orchestrationId: zeroPartial.orchestrationId,
+    action: "resume",
+    resetNoProgress: true,
+  });
+  assert.equal(resumedNoProg.state, "awaiting_executor");
+  assert.equal(resumedNoProg.currentDirective.taskId, "task-002");
+
+  // cancel 后 currentTaskStatus 变为 canceled（F4）
+  const canceledZero = await runtime.tools.orch_control.execute({
+    orchestrationId: zeroPartial.orchestrationId,
+    action: "cancel",
+  });
+  assert.equal(canceledZero.state, "canceled");
+  assert.equal(canceledZero.currentTaskStatus, "canceled");
+
+  // 2. F4：blocked directive -> currentTaskStatus='blocked'
+  const blockedOrch = await runtime.tools.orch_start.execute({
+    goal: "[ORCH_BLOCKED_FIRST] Blocked currentTaskStatus check",
+    cwd: ROOT,
+  });
+  assert.equal(blockedOrch.state, "blocked");
+  assert.equal(blockedOrch.currentTaskStatus, "blocked");
+
+  // 3. R2 + F6：readOnly=true + approval-required 不得包含 readonly_contract_violation；
+  //    reject_approval 需写入 synthetic_report_dispatched，且后续 done 带出 rejectedApprovalsCount
+  const apprOrch = await runtime.tools.orch_start.execute({
+    goal: "[ORCH_APPROVAL_REQUIRED] Approval & rejection audit check",
+    cwd: ROOT,
+    readOnly: true,
+    requireIndependentReview: false,
+  });
+  assert.equal(apprOrch.state, "awaiting_approval");
+  const violationCodes = apprOrch.pendingApproval.violations.map((v) => v.code);
+  assert.ok(violationCodes.includes("orchestrator_requested_approval"));
+  assert.equal(violationCodes.includes("readonly_contract_violation"), false);
+
+  const afterReject = await runtime.tools.orch_control.execute({
+    orchestrationId: apprOrch.orchestrationId,
+    action: "reject_approval",
+    approver: "security-reviewer",
+    reason: "Privileged action rejected by policy",
+  });
+  assert.equal(afterReject.state, "completed");
+
+  const evts = await runtime.tools.orch_events.execute({ orchestrationId: apprOrch.orchestrationId });
+  const synEvt = evts.events.find((e) => e.type === "synthetic_report_dispatched");
+  assert.ok(synEvt, "must record synthetic_report_dispatched before forwarding rejection to orchestrator");
+  assert.equal(synEvt.source, "approval_rejected");
+  assert.equal(synEvt.status, "rejected");
+  assert.equal(synEvt.reportSha256.length, 64);
+
+  const compEvt = evts.events.find((e) => e.type === "orchestration_completed");
+  assert.equal(compEvt.rejectedApprovalsCount, 1);
+  assert.equal(compEvt.completedAfterApprovalRejection, true);
+});
+
+test("v0.10.0 F1+F3 扩展恢复：跨轮 token 超限后 resume(extraTokens) 与 takeover 状态转换", async (t) => {
+  const { runtime, logDir } = makeRuntime();
+  t.after(async () => {
+    await runtime.shutdown();
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+
+  // 首轮 120 tokens < 1000 正常启动；第 2 轮返回 task-002 后累计 1220 >= 1000；
+  // 提交 task-002 报告时触发跨轮 budget_tokens_exhausted，再通过 resume(extraTokens) 恢复并推进至 completed
+  const started = await runtime.tools.orch_start.execute({
+    goal: "[ORCH_HIGH_TOKEN_LATER] [ORCH_READONLY] Late token cap check",
+    cwd: ROOT,
+    maxTotalTokens: 1000,
+    maxPhases: 6,
+    requireIndependentReview: false,
+  });
+  assert.equal(started.state, "awaiting_executor");
+
+  const rep1 = await runtime.tools.orch_report.execute({
+    orchestrationId: started.orchestrationId,
+    taskId: "task-001",
+    revision: 1,
+    status: "done",
+    summary: "Stage 1 done",
+    evidence: ["ev-1"],
+  });
+  assert.equal(rep1.state, "awaiting_executor");
+  assert.equal(rep1.currentDirective.taskId, "task-002");
+  assert.ok(rep1.budget.totalTokensUsed >= 1000);
+
+  const rep2 = await runtime.tools.orch_report.execute({
+    orchestrationId: started.orchestrationId,
+    taskId: "task-002",
+    revision: 1,
+    status: "done",
+    summary: "Stage 2 done, triggers cross-turn token cap",
+    evidence: ["ev-2"],
+  });
+  assert.equal(rep2.state, "paused");
+  assert.equal(rep2.pauseReason, "budget_tokens_exhausted");
+
+  const resumedTok = await runtime.tools.orch_control.execute({
+    orchestrationId: started.orchestrationId,
+    action: "resume",
+    extraTokens: 2000,
+  });
+  assert.equal(resumedTok.state, "completed");
+
+  // 另外验证 awaiting_executor 上 takeover -> currentTaskStatus='taken_over'
+  const startedTake = await runtime.tools.orch_start.execute({
+    goal: "[ORCH_READONLY] Takeover status check",
+    cwd: ROOT,
+  });
+  const take = await runtime.tools.orch_control.execute({
+    orchestrationId: startedTake.orchestrationId,
+    action: "takeover",
+    reason: "Manual takeover test",
+  });
+  assert.equal(take.state, "taken_over");
+  assert.equal(take.currentTaskStatus, "taken_over");
 });

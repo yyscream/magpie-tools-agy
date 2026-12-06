@@ -518,6 +518,44 @@ function buildMockOrchestrationTurn({ content, history, turns, schema }) {
         },
       };
     }
+    if (hasTag("[ORCH_APPROVAL_REQUIRED]")) {
+      return {
+        structuredOutput: {
+          protocolVersion: 1,
+          orchestrationId,
+          taskId: "task-001",
+          revision: 1,
+          status: "needsApproval",
+          phase: "plan",
+          instruction: "Request explicit user approval before running privileged read verification",
+          scope: ["package.json"],
+          permissions: "approval-required",
+          approvalReason: "Need approval for privileged check",
+          expectedEvidence: ["approval granted"],
+          acceptance: ["Approved or rejected cleanly"],
+          budget: { maxExecutorSteps: 2 },
+        },
+      };
+    }
+    if (hasTag("[ORCH_BLOCKED_FIRST]")) {
+      return {
+        structuredOutput: {
+          protocolVersion: 1,
+          orchestrationId,
+          taskId: "task-001",
+          revision: 1,
+          status: "blocked",
+          phase: "investigate",
+          instruction: "Cannot proceed without prerequisite artifact",
+          scope: [],
+          permissions: "read-only",
+          expectedEvidence: [],
+          acceptance: [],
+          budget: { maxExecutorSteps: 1 },
+          rationale: "Prerequisite missing",
+        },
+      };
+    }
     if (hasTag("[ORCH_BAD_DIRECTIVE]")) {
       return {
         structuredOutput: {
@@ -594,6 +632,25 @@ function buildMockOrchestrationTurn({ content, history, turns, schema }) {
   }
 
   if (content.includes('"status": "rejected"')) {
+    if (hasTag("[ORCH_APPROVAL_REQUIRED]")) {
+      return {
+        structuredOutput: {
+          protocolVersion: 1,
+          orchestrationId,
+          taskId: "task-final",
+          revision: 1,
+          status: "done",
+          phase: "finalize",
+          instruction: "Approval was rejected; finalize safely without executing privileged step.",
+          scope: [],
+          permissions: "read-only",
+          expectedEvidence: [],
+          acceptance: ["Safe abort"],
+          budget: { maxExecutorSteps: 1 },
+          rationale: "Closed after approval rejection",
+        },
+      };
+    }
     if (content.includes("Independent review")) {
       return {
         structuredOutput: {
@@ -774,7 +831,12 @@ async function handleStreamSession(flags) {
 
       turns += 1;
       history.push(content);
-      totalTokens += fullContextIncludes(history, content, "[ORCH_HIGH_TOKEN]") ? 1100 : 120;
+      const tokenDelta = fullContextIncludes(history, content, "[ORCH_HIGH_TOKEN]")
+        ? 1100
+        : fullContextIncludes(history, content, "[ORCH_HIGH_TOKEN_LATER]") && turns >= 2
+          ? 1100
+          : 120;
+      totalTokens += tokenDelta;
 
       const orchTurn = buildMockOrchestrationTurn({ content, history, turns, schema });
       const structuredOutput = orchTurn ? orchTurn.structuredOutput : undefined;

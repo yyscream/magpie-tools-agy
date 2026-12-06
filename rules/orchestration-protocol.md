@@ -21,19 +21,20 @@
    - 检查 `currentDirective` 的 `scope`、`permissions`、`instruction` 与本地代码事实是否一致；
    - 若指令与代码事实冲突或技术上错误：不要盲目执行，立即调用 `orch_report(..., status="rejected", summary=..., evidence=[...])`；
    - 若编排器判定越界或主控输出 `needsApproval`（`state="awaiting_approval"`）：必须征得用户明确同意后再调用 `orch_control(action="approve")`，否则调用 `orch_control(action="reject_approval")`。
-3. **幂等回传报告与错误码（`orch_report`，v0.9.0 强化）**：
+3. **幂等回传报告与错误码（`orch_report`，v0.9.0 – v0.10.0 强化）**：
    - 始终显式携带 `orchestrationId`、`taskId`、`revision`、`status`（`done | partial | blocked | rejected`）、`summary`、`evidence`、`artifacts`、`verification`、`modifiedFiles`、`scopeObserved`、`stepsExecuted`；
-   - 同 `orchestrationId` 下同一 `taskId + revision` 按规范化负载 SHA-256 严格判重：完全相同负载返回 `idempotentReplay: true`（零额外 `agy` 消耗）；同键不同负载抛出 `ORCHESTRATION_IDEMPOTENCY_CONFLICT`；非当前指令抛出 `ORCHESTRATION_STALE_DIRECTIVE`；终态后新增报告抛出 `ORCHESTRATION_TERMINAL_STATE`。
+   - 同 `orchestrationId` 下同一 `taskId + revision` 按规范化负载 SHA-256 严格判重：完全相同负载零开销重放并返回**当前最新实时状态**（`idempotentReplay: true`，同时在 `originalOutcome` 保留首次记录快照）；同键不同负载抛出 `ORCHESTRATION_IDEMPOTENCY_CONFLICT`；非当前指令抛出 `ORCHESTRATION_STALE_DIRECTIVE`；终态后新增报告抛出 `ORCHESTRATION_TERMINAL_STATE`；
+   - 单次 `partial` 且 `stepsExecuted=0` 且无新证据仅计入 `noProgressStreak` 而不虚增 `taskRetries`。
 4. **独立验收、终态审计与收尾**：
    - 当 `state === "awaiting_independent_review"` 时，使用普通 `review` 工具发起**独立新会话**审查 `recordedMutations` / diff，经本地逐条核验后再提交 `orch_report(independentReview={ ..., verifiedByExecutor: true })`；
-   - 正常完成、阻断与取消路径会按序记录 `orchestration_completed` / `orchestration_blocked` / `orchestration_canceled` → `orchestrator_session_closed` 审计事件；需要查看单阶段明细证据时调用 `orch_events({ orchestrationId, includeEvidence: true })`。
+   - 正常完成、阻断与取消路径会按序记录 `orchestration_completed` / `orchestration_blocked` / `orchestration_canceled` → `orchestrator_session_closed` 审计事件；`reject_approval` 退回主控前会明确记录 `synthetic_report_dispatched`；需要查看单阶段明细证据时调用 `orch_events({ orchestrationId, includeEvidence: true })`。
 
 ---
 
 ## 3. 安全、崩溃恢复与控制命令（`orch_control`）
 
-- **暂停 / 恢复**：`orch_control(action="pause" | "resume")`；预算耗尽暂停后需用户决定 `extraPhases` 或接管。
-- **取消 / 接管**：`orch_control(action="cancel" | "takeover")` 会立刻停止派发并释放主控 warm session，但**不自动回滚已发生的修改**，必须如实核对返回的 `recordedMutations`。
+- **暂停 / 恢复**：`orch_control(action="pause" | "resume")`；预算/熔断暂停会返回完整 `pauseReasons[]`，恢复时需传入对应扩容参数（`extraPhases`、`extraTaskRetries`、`extraExecutorSteps`、`extraTokens`、`extraDurationMs`、`resetNoProgress=true`），未解除限制时拒绝打开会话并抛出 `ORCHESTRATION_BUDGET_STILL_EXHAUSTED`，解除后自动向主控续发待处理报告并派发下一阶段指令。
+- **取消 / 接管**：`orch_control(action="cancel" | "takeover")` 会立刻停止派发并释放主控 warm session，但**不自动回滚已发生的修改**，必须如实核对返回的 `recordedMutations`；终态重复调用返回 `idempotentNoop: true`。
 - **中断重启恢复**：若进程重启时仍有 `in_flight` 任务，状态自动变为 `needs_reconciliation`。**严禁直接重放原任务**，必须先检查工作区与磁盘状态，再调用 `orch_control(action="reconcile", reconciliationOutcome="completed" | "not_executed" | "partial")`。
 
 ---
