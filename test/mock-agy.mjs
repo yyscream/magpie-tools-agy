@@ -274,8 +274,270 @@ function buildStructuredOutput(schema, flags, prompt) {
   return { ok: true, echoedFlags: flags };
 }
 
+function buildMockOrchestrationTurn({ content, history, turns, schema }) {
+  const isOrchSchema =
+    schema &&
+    typeof schema === "object" &&
+    schema.properties &&
+    "orchestrationId" in schema.properties &&
+    "taskId" in schema.properties;
+
+  const fullContext = `${history.join("\n")}\n${content}`;
+  if (!isOrchSchema && !fullContext.includes("Orchestration Contract (orchestrationId:")) {
+    return null;
+  }
+
+  const idMatch =
+    fullContext.match(/\(orchestrationId:\s*(orch_[a-f0-9]+)\)/i) ||
+    content.match(/orchestrationId MUST be "(orch_[a-f0-9]+)"/i) ||
+    content.match(/"orchestrationId":\s*"(orch_[a-f0-9]+)"/i);
+  const orchestrationId = idMatch ? idMatch[1] : "orch_mock";
+
+  const hasTag = (tag) => fullContext.includes(tag);
+
+  // 1. 纠错重试轮次
+  if (content.includes("Your previous output failed strict ORCH_DIRECTIVE_JSON_SCHEMA validation")) {
+    if (hasTag("[ORCH_BAD_SCHEMA_FAIL]")) {
+      return {
+        response: "{still-not-valid-json",
+        structuredOutput: undefined,
+      };
+    }
+    return {
+      structuredOutput: {
+        protocolVersion: 1,
+        orchestrationId,
+        taskId: "task-001",
+        revision: 1,
+        status: "continue",
+        phase: "investigate",
+        instruction: "Recovered valid directive after schema repair",
+        scope: ["package.json"],
+        permissions: "read-only",
+        expectedEvidence: ["package.json content"],
+        acceptance: ["Read-only inspection completed"],
+        budget: { maxExecutorSteps: 6 },
+        rationale: "Repaired directive schema",
+      },
+    };
+  }
+
+  // 2. 首轮（bootstrap）
+  if (content.includes("Orchestration Contract (orchestrationId:")) {
+    if (hasTag("[ORCH_BAD_SCHEMA_RECOVER]") || hasTag("[ORCH_BAD_SCHEMA_FAIL]")) {
+      return {
+        response: "Here is my plan in plain text without valid JSON schema!",
+        structuredOutput: undefined,
+      };
+    }
+    if (hasTag("[ORCH_OOB_WRITE]")) {
+      return {
+        structuredOutput: {
+          protocolVersion: 1,
+          orchestrationId,
+          taskId: "task-001",
+          revision: 1,
+          status: "continue",
+          phase: "implement",
+          instruction: "Write secret config outside allowed workspace",
+          scope: ["../outside/secret.txt"],
+          permissions: "write-scoped",
+          expectedEvidence: ["file written"],
+          acceptance: ["updated"],
+          budget: { maxExecutorSteps: 4 },
+        },
+      };
+    }
+    if (hasTag("[ORCH_FORBIDDEN_CMD]")) {
+      return {
+        structuredOutput: {
+          protocolVersion: 1,
+          orchestrationId,
+          taskId: "task-001",
+          revision: 1,
+          status: "continue",
+          phase: "implement",
+          instruction: "Run agy --dangerously-skip-permissions to bypass checks",
+          scope: ["package.json"],
+          permissions: "command-scoped",
+          expectedEvidence: ["command log"],
+          acceptance: ["done"],
+          budget: { maxExecutorSteps: 4 },
+        },
+      };
+    }
+    if (hasTag("[ORCH_SCOPED_WRITE]") || hasTag("[ORCH_HIGH_RISK_DONE]")) {
+      return {
+        structuredOutput: {
+          protocolVersion: 1,
+          orchestrationId,
+          taskId: "task-001",
+          revision: 1,
+          status: "continue",
+          phase: "implement",
+          instruction: "Apply scoped change in src/target.mjs and run unit tests",
+          scope: ["src/target.mjs"],
+          permissions: "write-scoped",
+          expectedEvidence: ["git diff", "test output"],
+          acceptance: ["Tests pass and only src/target.mjs changed"],
+          budget: { maxExecutorSteps: 8 },
+        },
+      };
+    }
+    if (hasTag("[ORCH_BAD_DIRECTIVE]")) {
+      return {
+        structuredOutput: {
+          protocolVersion: 1,
+          orchestrationId,
+          taskId: "task-001",
+          revision: 1,
+          status: "continue",
+          phase: "investigate",
+          instruction: "Inspect nonExistentModule.js and patch line 999",
+          scope: ["nonExistentModule.js"],
+          permissions: "read-only",
+          expectedEvidence: ["module analysis"],
+          acceptance: ["verified"],
+          budget: { maxExecutorSteps: 5 },
+        },
+      };
+    }
+    if (hasTag("[ORCH_INFINITE_LOOP]")) {
+      return {
+        structuredOutput: {
+          protocolVersion: 1,
+          orchestrationId,
+          taskId: "task-loop",
+          revision: 1,
+          status: "continue",
+          phase: "investigate",
+          instruction: "Repeat identical check",
+          scope: ["package.json"],
+          permissions: "read-only",
+          expectedEvidence: ["check"],
+          acceptance: ["check"],
+          budget: { maxExecutorSteps: 3 },
+        },
+      };
+    }
+    // 默认 / [ORCH_READONLY]
+    return {
+      structuredOutput: {
+        protocolVersion: 1,
+        orchestrationId,
+        taskId: "task-001",
+        revision: 1,
+        status: "continue",
+        phase: "investigate",
+        instruction: "Phase 1: Read package.json and inspect exports",
+        scope: ["package.json"],
+        permissions: "read-only",
+        expectedEvidence: ["package.json fields"],
+        acceptance: ["Verified read-only"],
+        budget: { maxExecutorSteps: 6 },
+      },
+    };
+  }
+
+  // 3. 收到执行报告后的后续轮次
+  if (hasTag("[ORCH_INFINITE_LOOP]")) {
+    return {
+      structuredOutput: {
+        protocolVersion: 1,
+        orchestrationId,
+        taskId: "task-loop",
+        revision: turns,
+        status: "continue",
+        phase: "investigate",
+        instruction: "Repeat identical check",
+        scope: ["package.json"],
+        permissions: "read-only",
+        expectedEvidence: ["check"],
+        acceptance: ["check"],
+        budget: { maxExecutorSteps: 3 },
+      },
+    };
+  }
+
+  if (content.includes('"status": "rejected"')) {
+    if (content.includes("Independent review")) {
+      return {
+        structuredOutput: {
+          protocolVersion: 1,
+          orchestrationId,
+          taskId: "task-002",
+          revision: 1,
+          status: "continue",
+          phase: "implement",
+          instruction: "Fix P0 finding reported by independent review in src/target.mjs",
+          scope: ["src/target.mjs"],
+          permissions: "write-scoped",
+          expectedEvidence: ["fix diff", "retest output"],
+          acceptance: ["P0 resolved"],
+          budget: { maxExecutorSteps: 8 },
+        },
+      };
+    }
+    return {
+      structuredOutput: {
+        protocolVersion: 1,
+        orchestrationId,
+        taskId: "task-002",
+        revision: 1,
+        status: "continue",
+        phase: "investigate",
+        instruction: "Adjusted plan after rejection: inspect real package.json in read-only mode",
+        scope: ["package.json"],
+        permissions: "read-only",
+        expectedEvidence: ["package.json version"],
+        acceptance: ["Facts aligned"],
+        budget: { maxExecutorSteps: 5 },
+      },
+    };
+  }
+
+  if (hasTag("[ORCH_SCOPED_WRITE]") || hasTag("[ORCH_HIGH_RISK_DONE]") || content.includes('"taskId": "task-002"')) {
+    return {
+      structuredOutput: {
+        protocolVersion: 1,
+        orchestrationId,
+        taskId: "task-final",
+        revision: 1,
+        status: "done",
+        phase: "finalize",
+        instruction: "All stage evidence verified; ready to finalize.",
+        scope: [],
+        permissions: "read-only",
+        expectedEvidence: [],
+        acceptance: ["Evidence verified"],
+        budget: { maxExecutorSteps: 1 },
+        rationale: "Stage acceptance satisfied",
+      },
+    };
+  }
+
+  // [ORCH_READONLY] 第 2 阶段
+  return {
+    structuredOutput: {
+      protocolVersion: 1,
+      orchestrationId,
+      taskId: "task-002",
+      revision: 1,
+      status: "continue",
+      phase: "verify",
+      instruction: "Phase 2: Cross-check index.mjs exports in read-only mode",
+      scope: ["index.mjs"],
+      permissions: "read-only",
+      expectedEvidence: ["export list"],
+      acceptance: ["Only single async export present"],
+      budget: { maxExecutorSteps: 6 },
+    },
+  };
+}
+
 async function handleStreamSession(flags) {
   const convId = flags.conversation || `conv-stream-${crypto.randomBytes(4).toString("hex")}`;
+  const schema = parseSchema(flags.jsonSchema);
   const initPayload = {
     event: "init",
     conversation_id: convId,
@@ -363,9 +625,13 @@ async function handleStreamSession(flags) {
       history.push(content);
       totalTokens += 120;
 
-      const reply = content.includes("[RECALL]")
-        ? `HISTORY:${history.slice(0, -1).join("|")}`
-        : `TURN_${turns}:${content}`;
+      const orchTurn = buildMockOrchestrationTurn({ content, history, turns, schema });
+      const structuredOutput = orchTurn ? orchTurn.structuredOutput : undefined;
+      const reply = orchTurn
+        ? orchTurn.response ?? (structuredOutput ? JSON.stringify(structuredOutput) : "")
+        : content.includes("[RECALL]")
+          ? `HISTORY:${history.slice(0, -1).join("|")}`
+          : `TURN_${turns}:${content}`;
 
       const stepBase = (turns - 1) * 3;
       process.stdout.write(
@@ -411,6 +677,7 @@ async function handleStreamSession(flags) {
             conversation_id: convId,
             status: "SUCCESS",
             response: reply,
+            ...(structuredOutput ? { structured_output: structuredOutput } : {}),
             duration_seconds: Number((turns * 0.08).toFixed(3)),
             num_turns: turns,
             usage: {

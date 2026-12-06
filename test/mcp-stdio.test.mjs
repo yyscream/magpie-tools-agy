@@ -106,7 +106,7 @@ test("独立 MCP stdio Server：支持 NDJSON 协议、工具前缀、12 工具�
 
   client.sendNdjson({ jsonrpc: "2.0", id: 3, method: "tools/list" });
   const listRes = await client.nextMessage();
-  assert.equal(listRes.result.tools.length, 12);
+  assert.equal(listRes.result.tools.length, 17);
   assert.ok(listRes.result.tools.every((tool) => tool.name.startsWith("agy_")));
 
   client.sendNdjson({
@@ -134,6 +134,17 @@ test("独立 MCP stdio Server：支持 NDJSON 协议、工具前缀、12 工具�
   const blockedRes = await client.nextMessage();
   assert.equal(blockedRes.result.isError, true);
   assert.match(blockedRes.result.content[0].text, /disabled by default/i);
+
+  // 验证 orch_status 可通过 MCP stdio 正常调用
+  client.sendNdjson({
+    jsonrpc: "2.0",
+    id: 6,
+    method: "tools/call",
+    params: { name: "agy_orch_status", arguments: {} },
+  });
+  const orchStatusRes = await client.nextMessage();
+  assert.equal(orchStatusRes.result.isError, false);
+  assert.equal(orchStatusRes.result.structuredContent.activeCount, 0);
 });
 
 test("独立 MCP stdio Server：自动兼容 Content-Length 帧格式", async (t) => {

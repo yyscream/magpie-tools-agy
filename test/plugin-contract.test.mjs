@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 
-const EXPECTED_TOOLS = [
+const BASE_TOOLS = [
   "run",
   "continue",
   "plan",
@@ -20,6 +20,14 @@ const EXPECTED_TOOLS = [
   "job_cancel",
   "discover",
   "status",
+];
+
+const ORCH_TOOLS = [
+  "orch_start",
+  "orch_report",
+  "orch_status",
+  "orch_control",
+  "orch_events",
 ];
 
 test("Magpie 插件契约：零外部依赖且 package.json 符合规范", () => {
@@ -37,7 +45,7 @@ test("Magpie 插件契约：零外部依赖且 package.json 符合规范", () =>
   assert.ok(typeof pkg.magpie?.summary?.zh === "string" && Buffer.byteLength(pkg.magpie.summary.zh, "utf8") <= 300);
 });
 
-test("Magpie 插件契约：index.mjs 只导出一个 async 插件函数并注册全部 12 个工具", async () => {
+test("Magpie 插件契约：index.mjs 只导出一个 async 插件函数并注册 12 个基础工具 + 5 个可选编排工具", async () => {
   const mod = await import(new URL("../index.mjs", import.meta.url));
   const exportKeys = Object.keys(mod);
   assert.deepEqual(exportKeys, ["AgyTools"], "index.mjs must export ONLY ONE plugin function");
@@ -51,9 +59,10 @@ test("Magpie 插件契约：index.mjs 只导出一个 async 插件函数并注�
   assert.equal(hooks.auth, undefined, "Tools-only plugin must not expose auth/provider proxy hooks");
   assert.ok(hooks.tool && typeof hooks.tool === "object");
 
+  const expectedAll = [...BASE_TOOLS, ...ORCH_TOOLS];
   const toolNames = Object.keys(hooks.tool);
-  assert.equal(toolNames.length, 12);
-  assert.deepEqual(toolNames.sort(), [...EXPECTED_TOOLS].sort());
+  assert.equal(toolNames.length, 17);
+  assert.deepEqual(toolNames.sort(), [...expectedAll].sort());
 
   for (const [name, def] of Object.entries(hooks.tool)) {
     assert.match(name, /^[A-Za-z0-9_-]{1,48}$/);
@@ -66,7 +75,7 @@ test("Magpie 插件契约：index.mjs 只导出一个 async 插件函数并注�
   }
 
   // 验证 P1 关联字段与 knownConclusions 输入闭环在 MCP Schema 中完整声明
-  for (const execTool of ["run", "continue", "plan", "review", "session_open", "job_start"]) {
+  for (const execTool of ["run", "continue", "plan", "review", "session_open", "job_start", "orch_start"]) {
     assert.equal(hooks.tool[execTool].args.properties.label?.type, "string", `${execTool} exposes label`);
     assert.equal(
       hooks.tool[execTool].args.properties.correlationId?.type,
@@ -74,9 +83,16 @@ test("Magpie 插件契约：index.mjs 只导出一个 async 插件函数并注�
       `${execTool} exposes correlationId`
     );
   }
-  for (const handoffTool of ["plan", "review"]) {
+  for (const handoffTool of ["plan", "review", "orch_start"]) {
     const kc = hooks.tool[handoffTool].args.properties.knownConclusions;
     assert.equal(kc?.type, "array");
     assert.equal(kc?.items?.type, "string");
   }
+
+  // 验证 allowOrchestration=false 时仅暴露原 12 个基础工具
+  const disabledHooks = await pluginFn(
+    { directory: ROOT },
+    { agyBin: path.join(__dirname, "mock-agy.mjs"), allowOrchestration: false }
+  );
+  assert.deepEqual(Object.keys(disabledHooks.tool).sort(), [...BASE_TOOLS].sort());
 });

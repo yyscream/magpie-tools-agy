@@ -55,3 +55,8 @@
 3. **热会话用完即关**：每个 `session_open` 必须配对 `session_close`，严禁跨无关任务复用同一个热会话。
 4. **先探活再调度**：不确定默认模型、可用模型或并发占用时，先调用 `status` 或 `discover`。
 5. **大输出按需查阅**：若结果含 `outputTruncated: true` 与 `logFile`，先读摘要，按需再查阅 `logFile`。
+
+## 5. 可选：主控模式（默认关闭）
+
+- 本规则第 1~4 节适用于日常全部单次/热会话/后台任务调用，默认不启用主控编排。
+- 仅当用户**明确要求“agy 主控”**时，才按 [rules/orchestration-protocol.md](orchestration-protocol.md) 使用独立的 `orch_start` / `orch_report` / `orch_status` / `orch_control` / `orch_events` 编排工具。
