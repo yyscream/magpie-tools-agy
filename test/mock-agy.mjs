@@ -135,8 +135,15 @@ function buildStructuredOutput(schema, flags, prompt) {
     const hasKnownConclusionContent = prompt.includes("Concurrency limit must stay at 2");
 
     return {
-      summary: `Mock read-only plan (mode=${flags.mode}, sandbox=${flags.sandbox}, handoff6=${hasAllSixSections}, kc=${hasKnownConclusionContent})`,
-      assumptions: ["Repository uses Node.js >= 20 ESM"],
+      summary: prompt.includes("[DEGRADED FALLBACK MODE")
+        ? `Mock degraded fallback plan without local tool inspection (mode=${flags.mode}, sandbox=${flags.sandbox})`
+        : `Mock read-only plan (mode=${flags.mode}, sandbox=${flags.sandbox}, handoff6=${hasAllSixSections}, kc=${hasKnownConclusionContent})`,
+      assumptions: prompt.includes("[DEGRADED FALLBACK MODE")
+        ? [
+            "Repository uses Node.js >= 20 ESM",
+            "Assumptions synthesized without reading local files due to headless permission auto-denial",
+          ]
+        : ["Repository uses Node.js >= 20 ESM"],
       risks: [{ severity: "low", description: "Edge case input", mitigation: "Add unit test" }],
       filesToTouch: [{ path: "lib/example.mjs", action: "modify", reason: "Implement feature" }],
       steps: [
@@ -149,7 +156,9 @@ function buildStructuredOutput(schema, flags, prompt) {
         },
       ],
       verificationPlan: ["npm test"],
-      openQuestions: [],
+      openQuestions: prompt.includes("[DEGRADED FALLBACK MODE")
+        ? ["Verify target file structure and existing tests locally before applying steps"]
+        : [],
     };
   }
   if ("overallVerdict" in props && "findings" in props && "counts" in props) {
@@ -1093,10 +1102,21 @@ async function main() {
     }
 
     // 复现 agy 1.5.25 在 headless 命令权限被自动拒绝时的 exitCode=0 + status=SUCCESS + 空输出假成功
-    const isRetryAttempt = prompt.includes("[SAFE RETRY — DO NOT INVOKE COMMAND/SHELL TOOLS]");
+    const isRetryOrFallback =
+      prompt.includes("[SAFE RETRY — DO NOT INVOKE COMMAND/SHELL TOOLS]") ||
+      prompt.includes("[DEGRADED FALLBACK MODE — NO INTERACTIVE TOOLS]");
+
+    if (prompt.includes("[SLOW_SYNC_TIMEOUT]")) {
+      await sleep(2_500);
+    }
+
+    if (prompt.includes("[SLOW_TRANSIENT_EMPTY]")) {
+      await sleep(900);
+    }
+
     if (
       prompt.includes("[EMPTY_PERM_DENIED_ALWAYS]") ||
-      (prompt.includes("[EMPTY_PERM_DENIED_ONCE]") && !isRetryAttempt)
+      (prompt.includes("[EMPTY_PERM_DENIED_ONCE]") && !isRetryOrFallback)
     ) {
       process.stderr.write(
         'jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.\n'
@@ -1109,6 +1129,40 @@ async function main() {
           duration_seconds: 0.09,
           num_turns: 1,
           usage: { input_tokens: 150, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 150 },
+        })}\n`
+      );
+      return;
+    }
+
+    if (
+      prompt.includes("[TRANSIENT_EMPTY_ALWAYS]") ||
+      prompt.includes("[SLOW_TRANSIENT_EMPTY]") ||
+      (prompt.includes("[TRANSIENT_EMPTY_ONCE]") && !isRetryOrFallback)
+    ) {
+      process.stderr.write("transient empty model response without structured output\n");
+      process.stdout.write(
+        `${JSON.stringify({
+          conversation_id: `conv-transient-${crypto.randomBytes(3).toString("hex")}`,
+          status: "SUCCESS",
+          response: "",
+          duration_seconds: 0.08,
+          num_turns: 1,
+          usage: { input_tokens: 120, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 120 },
+        })}\n`
+      );
+      return;
+    }
+
+    if (prompt.includes("[INVALID_SCHEMA_ONCE]") && !isRetryOrFallback) {
+      process.stdout.write(
+        `${JSON.stringify({
+          conversation_id: `conv-badschema-${crypto.randomBytes(3).toString("hex")}`,
+          status: "SUCCESS",
+          response: JSON.stringify({ wrongField: true }),
+          structured_output: { wrongField: true },
+          duration_seconds: 0.07,
+          num_turns: 1,
+          usage: { input_tokens: 120, output_tokens: 15, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 135 },
         })}\n`
       );
       return;

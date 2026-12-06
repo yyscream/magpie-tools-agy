@@ -59,9 +59,12 @@
 
 结果唯一完整输出在 `structuredOutput` 中（`response` 仅保留简短摘要，不再重复整份 JSON 或回传完整 `jsonSchema`，需要时可传 `includeSchema: true` / `includeRawResponse: true`），同时附带 `verificationRequired: true`、`secondOpinionNotice` 以及语义清晰的 `localVerification` 反幻觉核验报告（`status: "passed" | "partial" | "failed"`、`checksPerformed`、`countsVerified`、`pathsVerified`、`findingPathsVerified`、`diffFilesCount`、`diffMissingFilesCount`、`diffPathsVerified`、`verificationScope`），将 finding 路径核验与输入 diff 路径核验彻底分离，零 finding 时同样诚实标记未匹配本地文件而不误报通过。
 
-### 6. 结构化结果完整性门禁与统一并发口径（v0.6.0）
+### 6. 结构化结果完整性门禁、错误分类与统一时间预算（v0.6.0 / v0.7.0）
 
-- **杜绝空结果假成功**：对所有声明了 `--json-schema` 的 `plan`、`review`、`run`、`continue`、`session_send`、`job_start`，统一校验 `structuredOutput` 是否缺失或违反 Schema；若在 headless 模式下因命令权限被自动拒绝等原因返回 `exitCode=0` 但无有效结构化结果，绝不返回 `SUCCESS`，而是按原权限边界自动安全重试最多 1 次（仍失败则返回明确 `STRUCTURED_OUTPUT_MISSING` / `STRUCTURED_OUTPUT_INVALID`、`retryable`、`rawExitCode` 与 `stderrSummary`）。
+- **杜绝空结果假成功**：对所有声明了 `--json-schema` 的 `plan`、`review`、`run`、`continue`、`session_send`、`job_start`，统一校验 `structuredOutput` 是否缺失或违反 Schema。
+- **确定性权限拒绝不无效重试**：识别 headless 模式权限自动拒绝（`COMMAND_PERMISSION_AUTO_DENIED` / `TOOL_PERMISSION_AUTO_DENIED`）并标记 `retryable: false`，默认直接返回明确诊断与建议（绝不提权），需要时可在 `plan` 显式传 `allowDegradedOnPermissionDenied: true` 获取明确标记 `degraded: true` 的带假设降级计划；仅对临时性空输出或 Schema 无效执行最多 1 次安全重试。
+- **统一同步时间预算与 `runId` 反查**：同步调用默认启用 `syncBudgetMs = 45000`（留出外层约 55s MCP 超时余量），剩余预算不足时主动跳过重试，超时前主动返回结构化 `SYNC_BUDGET_EXCEEDED` 与 `runId`；支持通过 `status({ runId })` 或 `status({ correlationId })` 事后查询内部终态并确认零残留活跃任务。
+- **工作区防越权本地核验**：`review` 的 `localVerification` 严格限制只检查位于 `cwd` / `addDirs` 内的文件，工作区外路径（及 symlink 逃逸）直接标记 `outsideWorkspace: true`、`lineCheck: "outside_workspace"`，绝不探测或读取工作区外文件。
 - **精确并发统计口径**：`status.concurrency` 显式提供 `totalCanceled`、`accountingInvariantOk`（保证 `totalStarted === active + totalCompleted + totalFailed + totalCanceled`）与按 `run` / `session` / `job` 分项统计的 `byKind`。
 
 ### 4. 并行会话与任务隔离护栏
@@ -85,9 +88,9 @@
 | 后台异步长任务 | `job_poll` | 实时解析 `init` / `step_update` / `result` | 增量事件（`sinceEvent`）、长轮询（`waitMs`）、实时步骤进度与最终结果 |
 | 后台异步长任务 | `job_cancel` | 中止排队或终止运行中子进程 | 立即取消任务并释放并发槽位 |
 | 发现与观测 | `discover` | `agy models` / `agy agents` / `agy conversations list` / `agy -p /usage --output-format json` | 只读查询可用模型、自定义 Agent、历史会话与账号额度 |
-| 发现与观测 | `status` | `agy --version` + `agy -p /model` + 运行时快照 | 查看本机 `agy` 版本、默认生效模型/强度、安全策略、并发、会话、任务与主控编排状态 |
-| 主控编排（可选） | `orch_start` | 独立只读 `stream-json` + `--json-schema` | 显式启用 v4 主控闭环，固化契约与预算并派发首轮阶段指令（默认不主动激活） |
-| 主控编排（可选） | `orch_report` | 幂等回传阶段报告 / 独立审查结果 | 校验 `(taskId, revision)` 幂等、记录 `recordedMutations`、预算防循环与独立审查门禁 |
+| 发现与观测 | `status` | `agy --version` + `agy -p /model` + 运行时快照 | 查看本机 `agy` 版本、默认生效模型/强度、安全策略、近期运行记录（`runId`/`correlationId`）、并发、会话、任务与主控编排状态 |
+| 主控编排（可选） | `orch_start` | 独立只读 `stream-json` + `--json-schema` | 显式启用 v4 主控闭环，固化契约与预算（含 `maxExecutorSteps`）并派发首轮阶段指令（默认不主动激活） |
+| 主控编排（可选） | `orch_report` | 幂等回传阶段报告 / 独立审查结果 | 校验 `(taskId, revision)` 幂等、记录 `recordedMutations` 与 `stepsExecuted`、预算防循环与独立审查门禁 |
 | 主控编排（可选） | `orch_status` | 本地原子状态文件 + 崩溃恢复检测 | 查看主控状态、在途任务、待审批门禁与重启 `needs_reconciliation` 提示 |
 | 主控编排（可选） | `orch_control` | 生命周期控制 | 支持 `pause`、`resume`、`approve`、`reject_approval`、`cancel`、`takeover`、`reconcile`（取消明确不回滚） |
 | 主控编排（可选） | `orch_events` | 有界事件流与稳定引用 | 分页查询编排事件、`artifacts` 与 `recordedMutations` |
@@ -97,6 +100,7 @@
 - **完全独立且兼容**：普通 12 个基础工具（`run`、`continue`、`plan`、`review`、`session_*`、`job_*`、`discover`、`status`）的行为与响应语义 100% 不变；仅在显式调用 `orch_start` 时进入主控编排闭环（可通过 `allowOrchestration: false` 彻底关闭）。
 - **双层闭环 + 单写边界**：`agy` 在 `--mode plan --sandbox` 只读热会话中按阶段指挥，DSH 主智能体在本地校验指令、执行范围改动与测试并回传结构化证据；越界写入、禁用操作或 `needsApproval` 自动进入 `awaiting_approval` 审批门禁。
 - **持久化、崩溃恢复与独立审查**：每次在途任务意图原子落盘，进程重启后未确认的 `in_flight` 任务自动标记为 `needs_reconciliation`，须经 `orch_control(action="reconcile")` 核验后再继续；发生工作区修改后默认必须经过独立 `review` 会话复核（禁止复用主控 `conversationId`）才可完成。
+- **DSH / 外层控制器接入约定**：自动循环推进由 DSH 侧主控制器调用 `orch_start` → 校验指令权限与范围 → 本地执行并采集证据 → 调用 `orch_report` / `orch_control` 完成；若仅手动调用普通 `session_open` / `session_send`，状态中的 `session.orchestrationId` 会保持为 `null`。
 
 ---
 

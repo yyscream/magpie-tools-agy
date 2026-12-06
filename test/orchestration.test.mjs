@@ -650,3 +650,34 @@ test("v5 §8 完整主控 Happy Path：只读探查 -> 限定路径写入 result
   assert.equal(finalStatus.orchestration.activeCount, 0);
   assert.equal(finalStatus.concurrency.accountingInvariantOk, true);
 });
+
+test("v6 §3.2：maxExecutorSteps 与 stepsExecuted 执行步数预算熔断", async (t) => {
+  const { runtime, logDir } = makeRuntime();
+  t.after(async () => {
+    await runtime.shutdown();
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+
+  const started = await runtime.tools.orch_start.execute({
+    goal: "[ORCH_READONLY] Executor steps budget test",
+    cwd: ROOT,
+    maxPhases: 6,
+    maxExecutorSteps: 3,
+  });
+  assert.equal(started.budget.maxExecutorSteps, 3);
+  assert.equal(started.budget.executorStepsUsed, 0);
+
+  const paused = await runtime.tools.orch_report.execute({
+    orchestrationId: started.orchestrationId,
+    taskId: "task-001",
+    revision: 1,
+    status: "done",
+    summary: "Ran 3 executor steps",
+    evidence: ["step 1-3 complete"],
+    stepsExecuted: 3,
+  });
+  assert.equal(paused.state, "paused");
+  assert.equal(paused.pauseReason, "budget_executor_steps_exhausted");
+  assert.equal(paused.budget.executorStepsUsed, 3);
+  assert.equal(paused.sessionActive, false);
+});

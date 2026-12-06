@@ -189,65 +189,97 @@ test("P1：日志目录自动轮转仅清理本插件过期/超量日志，不�
   }
 });
 
-test("v5 §3.4 P0：plan/review/run/job 结构化结果完整性门禁 + 一次有界安全重试，彻底杜绝空结果假成功", async (t) => {
+test("v5 §3.4 & v6 §4：结构化结果门禁区分权限自动拒绝（不重试）与临时空/Schema无效（有界1次重试），并支持显式降级", async (t) => {
   const { runtime, logDir } = makeRuntime();
   t.after(async () => {
     await runtime.shutdown();
     fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
-  // 1. plan 首轮因命令权限被自动拒绝返回 exitCode=0 + 空输出，安全重试 1 次后恢复合法 structuredOutput
-  const planRecovered = await runtime.tools.plan.execute({
+  // 1. 权限自动拒绝默认绝不无效重试：直接返回 COMMAND_PERMISSION_AUTO_DENIED + retryable=false + retryAttempt=0
+  const permDeniedPlan = await runtime.tools.plan.execute({
     task: "[EMPTY_PERM_DENIED_ONCE] Design cache invalidation",
     cwd: ROOT,
-    label: "plan-retry-ok",
-    correlationId: "v5-34-1",
+    label: "plan-perm-no-retry",
+    correlationId: "v6-4-perm-1",
   });
-  assert.equal(planRecovered.status, "SUCCESS");
-  assert.equal(planRecovered.retryAttempt, 1);
-  assert.equal(planRecovered.recoveredFrom, "STRUCTURED_OUTPUT_MISSING");
-  assert.equal(planRecovered.firstFailure.rawExitCode, 0);
-  assert.match(planRecovered.firstFailure.stderrSummary, /auto-denied/i);
-  assert.ok(planRecovered.structuredOutput && Array.isArray(planRecovered.structuredOutput.steps));
-  assert.equal(planRecovered.effective.sandbox, true);
-  assert.equal(planRecovered.effective.dangerouslySkipPermissions, false);
+  assert.equal(permDeniedPlan.status, "ERROR");
+  assert.equal(permDeniedPlan.errorCode, "COMMAND_PERMISSION_AUTO_DENIED");
+  assert.equal(permDeniedPlan.retryable, false);
+  assert.equal(permDeniedPlan.permissionDenied, true);
+  assert.equal(permDeniedPlan.deniedPermission, "command");
+  assert.equal(permDeniedPlan.retryAttempt, 0);
+  assert.ok(permDeniedPlan.runId && permDeniedPlan.runId.startsWith("run_"));
+  assert.match(permDeniedPlan.recommendedAction, /allowDegradedOnPermissionDenied|job_start/i);
+  assert.equal(permDeniedPlan.effective.sandbox, true);
+  assert.equal(permDeniedPlan.effective.dangerouslySkipPermissions, false);
 
-  // 2. plan 首轮及安全重试仍返回空输出 -> 绝不返回 SUCCESS，必须返回明确 STRUCTURED_OUTPUT_MISSING 错误
-  const planFailed = await runtime.tools.plan.execute({
+  // 2. 显式 opt-in allowDegradedOnPermissionDenied=true 时允许单次无工具降级并明确标注 degraded=true
+  const planDegraded = await runtime.tools.plan.execute({
+    task: "[EMPTY_PERM_DENIED_ONCE] Design cache invalidation with explicit fallback",
+    cwd: ROOT,
+    allowDegradedOnPermissionDenied: true,
+    label: "plan-degraded-ok",
+    correlationId: "v6-4-degraded-1",
+  });
+  assert.equal(planDegraded.status, "SUCCESS");
+  assert.equal(planDegraded.degraded, true);
+  assert.equal(planDegraded.degradedReason, "COMMAND_PERMISSION_AUTO_DENIED");
+  assert.equal(planDegraded.retryAttempt, 1);
+  assert.equal(planDegraded.recoveredFrom, "COMMAND_PERMISSION_AUTO_DENIED");
+  assert.equal(planDegraded.firstFailure.errorCode, "COMMAND_PERMISSION_AUTO_DENIED");
+  assert.ok(Array.isArray(planDegraded.limitations) && planDegraded.limitations.length >= 1);
+  assert.ok(planDegraded.structuredOutput && Array.isArray(planDegraded.structuredOutput.steps));
+
+  // 3. 即使显式允许降级，若再次仍无有效输出 -> 绝不返回 SUCCESS，必须返回 ERROR
+  const planAlwaysDenied = await runtime.tools.plan.execute({
     task: "[EMPTY_PERM_DENIED_ALWAYS] Cannot bypass headless command denial",
     cwd: ROOT,
+    allowDegradedOnPermissionDenied: true,
     label: "plan-still-empty",
     correlationId: "v5-34-2",
   });
-  assert.equal(planFailed.status, "ERROR");
-  assert.equal(planFailed.errorCode, "STRUCTURED_OUTPUT_MISSING");
-  assert.equal(planFailed.retryable, false);
-  assert.equal(planFailed.retryAttempt, 1);
-  assert.equal(planFailed.rawExitCode, 0);
-  assert.equal(planFailed.structuredOutput, undefined);
-  assert.equal(planFailed.label, "plan-still-empty");
-  assert.equal(planFailed.correlationId, "v5-34-2");
-  assert.match(planFailed.stderrSummary, /auto-denied/i);
+  assert.equal(planAlwaysDenied.status, "ERROR");
+  assert.equal(planAlwaysDenied.errorCode, "COMMAND_PERMISSION_AUTO_DENIED");
+  assert.equal(planAlwaysDenied.retryable, false);
+  assert.equal(planAlwaysDenied.retryAttempt, 1);
+  assert.equal(planAlwaysDenied.rawExitCode, 0);
+  assert.equal(planAlwaysDenied.structuredOutput, undefined);
+  assert.equal(planAlwaysDenied.label, "plan-still-empty");
+  assert.equal(planAlwaysDenied.correlationId, "v5-34-2");
+  assert.match(planAlwaysDenied.stderrSummary, /auto-denied/i);
 
-  // 3. review 遇到空输出同样拒绝假成功，且 localVerification 为 null（不伪造通过）
+  // 4. 非权限类临时性空输出 / Schema 无效允许安全重试 1 次并恢复
+  const transientRecovered = await runtime.tools.plan.execute({
+    task: "[TRANSIENT_EMPTY_ONCE] Recover transient empty output",
+    cwd: ROOT,
+  });
+  assert.equal(transientRecovered.status, "SUCCESS");
+  assert.equal(transientRecovered.retryAttempt, 1);
+  assert.equal(transientRecovered.recoveredFrom, "STRUCTURED_OUTPUT_MISSING");
+  assert.equal(transientRecovered.degraded, undefined);
+
+  const schemaRecovered = await runtime.tools.run.execute({
+    prompt: "[INVALID_SCHEMA_ONCE] return valid json",
+    jsonSchema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
+  });
+  assert.equal(schemaRecovered.status, "SUCCESS");
+  assert.equal(schemaRecovered.retryAttempt, 1);
+  assert.equal(schemaRecovered.recoveredFrom, "STRUCTURED_OUTPUT_INVALID");
+  assert.equal(schemaRecovered.structuredOutput.ok, true);
+
+  // 5. review 遇到权限自动拒绝同样不作无效重试且 localVerification 为 null
   const reviewFailed = await runtime.tools.review.execute({
     goal: "[EMPTY_PERM_DENIED_ALWAYS] Empty review test",
     cwd: ROOT,
   });
   assert.equal(reviewFailed.status, "ERROR");
-  assert.equal(reviewFailed.errorCode, "STRUCTURED_OUTPUT_MISSING");
+  assert.equal(reviewFailed.errorCode, "COMMAND_PERMISSION_AUTO_DENIED");
+  assert.equal(reviewFailed.retryable, false);
+  assert.equal(reviewFailed.retryAttempt, 0);
   assert.equal(reviewFailed.localVerification, null);
 
-  // 4. 带 jsonSchema 的 run 同样走统一完整性门禁
-  const runRecovered = await runtime.tools.run.execute({
-    prompt: "[EMPTY_PERM_DENIED_ONCE] extract json",
-    jsonSchema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
-  });
-  assert.equal(runRecovered.status, "SUCCESS");
-  assert.equal(runRecovered.retryAttempt, 1);
-  assert.equal(runRecovered.structuredOutput.ok, true);
-
-  // 5. 带 jsonSchema 的后台 job 在无 structuredOutput 时终态为 ERROR 而非假 SUCCESS
+  // 6. 带 jsonSchema 的后台 job 在权限自动拒绝且无 structuredOutput 时终态为 ERROR + retryable=false
   const badJob = await runtime.tools.job_start.execute({
     prompt: "[EMPTY_PERM_DENIED_ALWAYS] background structured task",
     jsonSchema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
@@ -264,8 +296,98 @@ test("v5 §3.4 P0：plan/review/run/job 结构化结果完整性门禁 + 一次�
   }
   assert.ok(jobDone);
   assert.equal(jobDone.status, "ERROR");
-  assert.equal(jobDone.result.errorCode, "STRUCTURED_OUTPUT_MISSING");
+  assert.equal(jobDone.result.errorCode, "COMMAND_PERMISSION_AUTO_DENIED");
+  assert.equal(jobDone.result.retryable, false);
   assert.equal(jobDone.result.rawExitCode, 0);
+});
+
+test("v6 §4 P1：统一时间预算（剩余预算不足跳过重试、预算耗尽主动中止）与 runId/correlationId 事后反查", async (t) => {
+  const { runtime, logDir } = makeRuntime();
+  t.after(async () => {
+    await runtime.shutdown();
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+
+  // 先通过一次轻量 status 预热 30s modelResolver 缓存，避免 CI 冷启动耗时波动
+  await runtime.tools.status.execute({ cwd: ROOT });
+
+  // 1. 首轮耗时 ~900ms+，syncBudgetMs=1450ms 时 minRetryReserveMs=507ms，剩余 < 507ms 且距预算到期仍有足够缓冲，跳过重试
+  const skippedRetry = await runtime.tools.plan.execute({
+    task: "[SLOW_TRANSIENT_EMPTY] Do not risk outer timeout on retry",
+    cwd: ROOT,
+    syncBudgetMs: 1450,
+    correlationId: "v6-budget-skip",
+  });
+  assert.equal(skippedRetry.status, "ERROR");
+  assert.equal(skippedRetry.errorCode, "STRUCTURED_OUTPUT_MISSING");
+  assert.equal(skippedRetry.retryAttempt, 0);
+  assert.equal(skippedRetry.retryable, false);
+  assert.equal(skippedRetry.retrySkippedReason, "insufficient_sync_budget");
+  assert.ok(skippedRetry.runId);
+
+  // 2. syncBudgetMs 超时主动中止并返回结构化 SYNC_BUDGET_EXCEEDED，不遗留活跃槽位
+  const timedOut = await runtime.tools.plan.execute({
+    task: "[SLOW_SYNC_TIMEOUT] Very slow planning",
+    cwd: ROOT,
+    syncBudgetMs: 600,
+    label: "slow-plan-budget",
+    correlationId: "v6-budget-timeout",
+  });
+  assert.equal(timedOut.status, "ERROR");
+  assert.equal(timedOut.errorCode, "SYNC_BUDGET_EXCEEDED");
+  assert.equal(timedOut.retryable, false);
+  assert.equal(timedOut.budgetExceeded, true);
+  assert.equal(timedOut.syncBudgetMs, 600);
+  assert.ok(timedOut.runId && timedOut.runId.startsWith("run_"));
+  assert.match(timedOut.recommendedAction, /status|job_start|orch_start/i);
+
+  // 3. 通过 status({ runId }) 和 status({ correlationId }) 反查终态，并确认零残留活跃任务
+  const byRunId = await runtime.tools.status.execute({ runId: timedOut.runId });
+  assert.equal(byRunId.concurrency.active, 0);
+  assert.equal(byRunId.concurrency.accountingInvariantOk, true);
+  assert.equal(byRunId.recentRuns.activeCount, 0);
+  assert.equal(byRunId.recentRuns.runs.length, 1);
+  assert.equal(byRunId.recentRuns.runs[0].runId, timedOut.runId);
+  assert.equal(byRunId.recentRuns.runs[0].errorCode, "SYNC_BUDGET_EXCEEDED");
+  assert.equal(byRunId.recentRuns.runs[0].correlationId, "v6-budget-timeout");
+
+  const byCorr = await runtime.tools.status.execute({ correlationId: "v6-budget-skip" });
+  assert.equal(byCorr.recentRuns.runs.length, 1);
+  assert.equal(byCorr.recentRuns.runs[0].runId, skippedRetry.runId);
+});
+
+test("v6 §6 P2：兼容性固定回归（默认不重复返回 schema/raw、模型元数据追踪、secondOpinionNotice、安全默认）", async (t) => {
+  const { runtime, logDir } = makeRuntime();
+  t.after(async () => {
+    await runtime.shutdown();
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+
+  const planRes = await runtime.tools.plan.execute({
+    task: "Compatibility check plan",
+    cwd: ROOT,
+    label: "compat-plan",
+    correlationId: "v6-compat-1",
+  });
+  assert.equal(planRes.status, "SUCCESS");
+  assert.equal(planRes.jsonSchema, undefined, "must omit full jsonSchema by default");
+  assert.ok(!planRes.response.includes('"filesToTouch"'), "response must not duplicate full structuredOutput JSON");
+  assert.equal(planRes.effective.sandbox, true);
+  assert.equal(planRes.effective.dangerouslySkipPermissions, false);
+  assert.ok(planRes.resolvedModel);
+  assert.ok(planRes.resolvedEffort);
+  assert.equal(planRes.label, "compat-plan");
+  assert.equal(planRes.correlationId, "v6-compat-1");
+
+  const revRes = await runtime.tools.review.execute({
+    goal: "[VALID_LOCAL_REVIEW] Compatibility check review",
+    files: ["package.json"],
+    cwd: ROOT,
+  });
+  assert.equal(revRes.status, "SUCCESS");
+  assert.equal(revRes.jsonSchema, undefined);
+  assert.equal(revRes.verificationRequired, true);
+  assert.match(revRes.secondOpinionNotice, /MUST independently verify/i);
 });
 
 test("v5 §4.3 P1：同一不存在新文件 diff 下，零 finding / 单 P0 / 混合 finding 的本地验证语义完全一致", async (t) => {
