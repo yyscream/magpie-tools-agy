@@ -21,12 +21,12 @@
    - 检查 `currentDirective` 的 `scope`、`permissions`、`instruction` 与本地代码事实是否一致；
    - 若指令与代码事实冲突或技术上错误：不要盲目执行，立即调用 `orch_report(..., status="rejected", summary=..., evidence=[...])`；
    - 若编排器判定越界或主控输出 `needsApproval`（`state="awaiting_approval"`）：必须征得用户明确同意后再调用 `orch_control(action="approve")`，否则调用 `orch_control(action="reject_approval")`。
-3. **幂等回传报告（`orch_report`）**：
-   - 始终显式携带 `orchestrationId`、`taskId`、`revision`、`status`（`done | partial | blocked | rejected`）、`summary`、`evidence`、`artifacts`、`verification`、`modifiedFiles`、`scopeObserved`；
-   - 同一 `taskId + revision` 重发完全幂等，不会重复触发修改或推进阶段。
-4. **独立验收与收尾**：
-   - 当 `state === "awaiting_independent_review"` 时，使用普通 `review` 工具发起**独立新会话**审查 `recordedMutations` / diff；
-   - 本地逐条核验 `review` 的 `structuredOutput` 与 `localVerification` 后，再调用 `orch_report(orchestrationId, independentReview={ reviewConversationId, verdict, p0Count, p1Count, p2Count, verifiedByExecutor: true, summary })` 完成闭环。
+3. **幂等回传报告与错误码（`orch_report`，v0.9.0 强化）**：
+   - 始终显式携带 `orchestrationId`、`taskId`、`revision`、`status`（`done | partial | blocked | rejected`）、`summary`、`evidence`、`artifacts`、`verification`、`modifiedFiles`、`scopeObserved`、`stepsExecuted`；
+   - 同 `orchestrationId` 下同一 `taskId + revision` 按规范化负载 SHA-256 严格判重：完全相同负载返回 `idempotentReplay: true`（零额外 `agy` 消耗）；同键不同负载抛出 `ORCHESTRATION_IDEMPOTENCY_CONFLICT`；非当前指令抛出 `ORCHESTRATION_STALE_DIRECTIVE`；终态后新增报告抛出 `ORCHESTRATION_TERMINAL_STATE`。
+4. **独立验收、终态审计与收尾**：
+   - 当 `state === "awaiting_independent_review"` 时，使用普通 `review` 工具发起**独立新会话**审查 `recordedMutations` / diff，经本地逐条核验后再提交 `orch_report(independentReview={ ..., verifiedByExecutor: true })`；
+   - 正常完成、阻断与取消路径会按序记录 `orchestration_completed` / `orchestration_blocked` / `orchestration_canceled` → `orchestrator_session_closed` 审计事件；需要查看单阶段明细证据时调用 `orch_events({ orchestrationId, includeEvidence: true })`。
 
 ---
 

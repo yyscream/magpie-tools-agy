@@ -669,6 +669,10 @@ function buildMockOrchestrationTurn({ content, history, turns, schema }) {
   };
 }
 
+function fullContextIncludes(history, content, tag) {
+  return content.includes(tag) || history.some((h) => h.includes(tag));
+}
+
 async function handleStreamSession(flags) {
   const convId = flags.conversation || `conv-stream-${crypto.randomBytes(4).toString("hex")}`;
   const schema = parseSchema(flags.jsonSchema);
@@ -764,9 +768,13 @@ async function handleStreamSession(flags) {
         process.stdout.write(`${JSON.stringify(initPayload)}\n`);
       }
 
+      if (fullContextIncludes(history, content, "[ORCH_SLOW_DURATION]")) {
+        await sleep(5_100);
+      }
+
       turns += 1;
       history.push(content);
-      totalTokens += 120;
+      totalTokens += fullContextIncludes(history, content, "[ORCH_HIGH_TOKEN]") ? 1100 : 120;
 
       const orchTurn = buildMockOrchestrationTurn({ content, history, turns, schema });
       const structuredOutput = orchTurn ? orchTurn.structuredOutput : undefined;
