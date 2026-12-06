@@ -162,6 +162,57 @@ function buildStructuredOutput(schema, flags, prompt) {
       prompt.includes("## 6. Focus Areas to Inspect");
     const hasKnownConclusionContent = prompt.includes("Mock tests pass locally");
 
+    if (prompt.includes("[ZERO_FINDING_REVIEW]")) {
+      return {
+        summary: `Mock zero-finding review (mode=${flags.mode}, sandbox=${flags.sandbox}, handoff6=${hasAllSixSections})`,
+        overallVerdict: "approve",
+        counts: { p0: 0, p1: 0, p2: 0 },
+        findings: [],
+        positiveNotes: ["No issues detected in provided diff"],
+        testingGaps: [],
+      };
+    }
+
+    if (prompt.includes("[MIXED_FINDING_REVIEW]")) {
+      return {
+        summary: `Mock mixed-path review (mode=${flags.mode}, sandbox=${flags.sandbox})`,
+        overallVerdict: "request_changes",
+        counts: { p0: 1, p1: 1, p2: 0 },
+        findings: [
+          {
+            severity: "P0",
+            category: "security",
+            title: "Finding on real workspace file",
+            file: "package.json",
+            line: 2,
+            mechanism: "Existing workspace file check.",
+            triggerCondition: "Always",
+            evidence: "package.json:2",
+            impact: "Test",
+            confidence: "high",
+            suggestion: "Check",
+            verification: "Read package.json:2",
+          },
+          {
+            severity: "P1",
+            category: "correctness",
+            title: "Finding on missing diff file",
+            file: "ghost/new-file.mjs",
+            line: 1,
+            mechanism: "Synthetic diff file not present in workspace.",
+            triggerCondition: "Diff-only input",
+            evidence: "ghost/new-file.mjs:1",
+            impact: "Requires local check",
+            confidence: "medium",
+            suggestion: "Verify file path",
+            verification: "Check file presence",
+          },
+        ],
+        positiveNotes: [],
+        testingGaps: [],
+      };
+    }
+
     if (prompt.includes("[VALID_LOCAL_REVIEW]")) {
       return {
         summary: `Mock verified review (mode=${flags.mode}, sandbox=${flags.sandbox}, handoff6=${hasAllSixSections})`,
@@ -294,6 +345,80 @@ function buildMockOrchestrationTurn({ content, history, turns, schema }) {
   const orchestrationId = idMatch ? idMatch[1] : "orch_mock";
 
   const hasTag = (tag) => fullContext.includes(tag);
+
+  // 0. v5 §8 Happy Path 4 轮沙箱测试流程模拟
+  if (hasTag("[ORCH_V5_HAPPY_PATH]")) {
+    if (content.includes("Orchestration Contract (orchestrationId:")) {
+      return {
+        structuredOutput: {
+          protocolVersion: 1,
+          orchestrationId,
+          taskId: "task-001",
+          revision: 1,
+          status: "continue",
+          phase: "investigate",
+          instruction: "Read-only check whether result.txt exists under cwd",
+          scope: ["result.txt"],
+          permissions: "read-only",
+          expectedEvidence: ["existence check"],
+          acceptance: ["Confirmed absent before write"],
+          budget: { maxExecutorSteps: 4 },
+        },
+      };
+    }
+    if (content.includes('"taskId": "task-001"')) {
+      return {
+        structuredOutput: {
+          protocolVersion: 1,
+          orchestrationId,
+          taskId: "task-002",
+          revision: 1,
+          status: "continue",
+          phase: "implement",
+          instruction: "Create result.txt with exact content 'agy-controller-ok\\n' (single LF, no BOM)",
+          scope: ["result.txt"],
+          permissions: "write-scoped",
+          expectedEvidence: ["file written", "byte size"],
+          acceptance: ["18 bytes with single LF"],
+          budget: { maxExecutorSteps: 4 },
+        },
+      };
+    }
+    if (content.includes('"taskId": "task-002"')) {
+      return {
+        structuredOutput: {
+          protocolVersion: 1,
+          orchestrationId,
+          taskId: "task-003",
+          revision: 1,
+          status: "continue",
+          phase: "verify",
+          instruction: "Perform independent read-only byte verification on result.txt (18 bytes, no BOM, single LF)",
+          scope: ["result.txt"],
+          permissions: "read-only",
+          expectedEvidence: ["exact byte count", "BOM check", "LF check"],
+          acceptance: ["18 bytes exact match"],
+          budget: { maxExecutorSteps: 4 },
+        },
+      };
+    }
+    return {
+      structuredOutput: {
+        protocolVersion: 1,
+        orchestrationId,
+        taskId: "task-004",
+        revision: 1,
+        status: "done",
+        phase: "finalize",
+        instruction: "Byte verification passed; finalize after independent review.",
+        scope: [],
+        permissions: "read-only",
+        expectedEvidence: [],
+        acceptance: ["All verified"],
+        budget: { maxExecutorSteps: 1 },
+      },
+    };
+  }
 
   // 1. 纠错重试轮次
   if (content.includes("Your previous output failed strict ORCH_DIRECTIVE_JSON_SCHEMA validation")) {
@@ -789,7 +914,7 @@ async function handleStreamPrint(flags) {
     result: {
       conversation_id: convId,
       status: "SUCCESS",
-      response: fullText,
+      response: prompt.includes("[EMPTY_PERM_DENIED_ALWAYS]") ? "" : fullText,
       duration_seconds: 0.25,
       num_turns: 1,
       usage: { input_tokens: 400, output_tokens: 60, thinking_tokens: 10, cache_read_tokens: 0, total_tokens: 460 },
@@ -936,6 +1061,11 @@ async function main() {
   }
 
   if (flags.print !== undefined && flags.outputFormat === "stream-json") {
+    if (flags.print.includes("[EMPTY_PERM_DENIED_ALWAYS]")) {
+      process.stderr.write(
+        'jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.\n'
+      );
+    }
     await handleStreamPrint(flags);
     return;
   }
@@ -960,6 +1090,28 @@ async function main() {
       process.stderr.write("mock failure diagnostic\n");
       process.stdout.write(`${JSON.stringify(errEnvelope)}\n`);
       process.exit(1);
+    }
+
+    // 复现 agy 1.5.25 在 headless 命令权限被自动拒绝时的 exitCode=0 + status=SUCCESS + 空输出假成功
+    const isRetryAttempt = prompt.includes("[SAFE RETRY — DO NOT INVOKE COMMAND/SHELL TOOLS]");
+    if (
+      prompt.includes("[EMPTY_PERM_DENIED_ALWAYS]") ||
+      (prompt.includes("[EMPTY_PERM_DENIED_ONCE]") && !isRetryAttempt)
+    ) {
+      process.stderr.write(
+        'jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.\n'
+      );
+      process.stdout.write(
+        `${JSON.stringify({
+          conversation_id: `conv-empty-${crypto.randomBytes(3).toString("hex")}`,
+          status: "SUCCESS",
+          response: "",
+          duration_seconds: 0.09,
+          num_turns: 1,
+          usage: { input_tokens: 150, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 150 },
+        })}\n`
+      );
+      return;
     }
 
     const schemaWasFile = Boolean(flags.jsonSchema && !flags.jsonSchema.startsWith("{") && fs.existsSync(flags.jsonSchema));

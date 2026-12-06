@@ -57,7 +57,12 @@
 - `suggestion`（具体修复建议）
 - `verification`（独立验证方式）
 
-结果唯一完整输出在 `structuredOutput` 中（`response` 仅保留简短摘要，不再重复整份 JSON 或回传完整 `jsonSchema`，需要时可传 `includeSchema: true` / `includeRawResponse: true`），同时附带 `verificationRequired: true`、`secondOpinionNotice` 以及语义清晰的 `localVerification` 反幻觉核验报告（`status: "passed" | "partial" | "failed"`、`checksPerformed`、`countsVerified`、`pathsVerified`、`verificationScope`），确保调用方仅凭顶层状态即可判断验证程度，且必须核验后再修改代码。
+结果唯一完整输出在 `structuredOutput` 中（`response` 仅保留简短摘要，不再重复整份 JSON 或回传完整 `jsonSchema`，需要时可传 `includeSchema: true` / `includeRawResponse: true`），同时附带 `verificationRequired: true`、`secondOpinionNotice` 以及语义清晰的 `localVerification` 反幻觉核验报告（`status: "passed" | "partial" | "failed"`、`checksPerformed`、`countsVerified`、`pathsVerified`、`findingPathsVerified`、`diffFilesCount`、`diffMissingFilesCount`、`diffPathsVerified`、`verificationScope`），将 finding 路径核验与输入 diff 路径核验彻底分离，零 finding 时同样诚实标记未匹配本地文件而不误报通过。
+
+### 6. 结构化结果完整性门禁与统一并发口径（v0.6.0）
+
+- **杜绝空结果假成功**：对所有声明了 `--json-schema` 的 `plan`、`review`、`run`、`continue`、`session_send`、`job_start`，统一校验 `structuredOutput` 是否缺失或违反 Schema；若在 headless 模式下因命令权限被自动拒绝等原因返回 `exitCode=0` 但无有效结构化结果，绝不返回 `SUCCESS`，而是按原权限边界自动安全重试最多 1 次（仍失败则返回明确 `STRUCTURED_OUTPUT_MISSING` / `STRUCTURED_OUTPUT_INVALID`、`retryable`、`rawExitCode` 与 `stderrSummary`）。
+- **精确并发统计口径**：`status.concurrency` 显式提供 `totalCanceled`、`accountingInvariantOk`（保证 `totalStarted === active + totalCompleted + totalFailed + totalCanceled`）与按 `run` / `session` / `job` 分项统计的 `byKind`。
 
 ### 4. 并行会话与任务隔离护栏
 

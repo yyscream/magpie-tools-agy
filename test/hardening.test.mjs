@@ -185,6 +185,198 @@ test("P1：日志目录自动轮转仅清理本插件过期/超量日志，不�
     assert.equal(fs.existsSync(freshLog2), true);
     assert.equal(fs.existsSync(userFile), true, "must never delete non-plugin files");
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
+});
+
+test("v5 §3.4 P0：plan/review/run/job 结构化结果完整性门禁 + 一次有界安全重试，彻底杜绝空结果假成功", async (t) => {
+  const { runtime, logDir } = makeRuntime();
+  t.after(async () => {
+    await runtime.shutdown();
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+
+  // 1. plan 首轮因命令权限被自动拒绝返回 exitCode=0 + 空输出，安全重试 1 次后恢复合法 structuredOutput
+  const planRecovered = await runtime.tools.plan.execute({
+    task: "[EMPTY_PERM_DENIED_ONCE] Design cache invalidation",
+    cwd: ROOT,
+    label: "plan-retry-ok",
+    correlationId: "v5-34-1",
+  });
+  assert.equal(planRecovered.status, "SUCCESS");
+  assert.equal(planRecovered.retryAttempt, 1);
+  assert.equal(planRecovered.recoveredFrom, "STRUCTURED_OUTPUT_MISSING");
+  assert.equal(planRecovered.firstFailure.rawExitCode, 0);
+  assert.match(planRecovered.firstFailure.stderrSummary, /auto-denied/i);
+  assert.ok(planRecovered.structuredOutput && Array.isArray(planRecovered.structuredOutput.steps));
+  assert.equal(planRecovered.effective.sandbox, true);
+  assert.equal(planRecovered.effective.dangerouslySkipPermissions, false);
+
+  // 2. plan 首轮及安全重试仍返回空输出 -> 绝不返回 SUCCESS，必须返回明确 STRUCTURED_OUTPUT_MISSING 错误
+  const planFailed = await runtime.tools.plan.execute({
+    task: "[EMPTY_PERM_DENIED_ALWAYS] Cannot bypass headless command denial",
+    cwd: ROOT,
+    label: "plan-still-empty",
+    correlationId: "v5-34-2",
+  });
+  assert.equal(planFailed.status, "ERROR");
+  assert.equal(planFailed.errorCode, "STRUCTURED_OUTPUT_MISSING");
+  assert.equal(planFailed.retryable, false);
+  assert.equal(planFailed.retryAttempt, 1);
+  assert.equal(planFailed.rawExitCode, 0);
+  assert.equal(planFailed.structuredOutput, undefined);
+  assert.equal(planFailed.label, "plan-still-empty");
+  assert.equal(planFailed.correlationId, "v5-34-2");
+  assert.match(planFailed.stderrSummary, /auto-denied/i);
+
+  // 3. review 遇到空输出同样拒绝假成功，且 localVerification 为 null（不伪造通过）
+  const reviewFailed = await runtime.tools.review.execute({
+    goal: "[EMPTY_PERM_DENIED_ALWAYS] Empty review test",
+    cwd: ROOT,
+  });
+  assert.equal(reviewFailed.status, "ERROR");
+  assert.equal(reviewFailed.errorCode, "STRUCTURED_OUTPUT_MISSING");
+  assert.equal(reviewFailed.localVerification, null);
+
+  // 4. 带 jsonSchema 的 run 同样走统一完整性门禁
+  const runRecovered = await runtime.tools.run.execute({
+    prompt: "[EMPTY_PERM_DENIED_ONCE] extract json",
+    jsonSchema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
+  });
+  assert.equal(runRecovered.status, "SUCCESS");
+  assert.equal(runRecovered.retryAttempt, 1);
+  assert.equal(runRecovered.structuredOutput.ok, true);
+
+  // 5. 带 jsonSchema 的后台 job 在无 structuredOutput 时终态为 ERROR 而非假 SUCCESS
+  const badJob = await runtime.tools.job_start.execute({
+    prompt: "[EMPTY_PERM_DENIED_ALWAYS] background structured task",
+    jsonSchema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
+  });
+  let jobDone = null;
+  let sinceEvent = 0;
+  for (let i = 0; i < 20; i += 1) {
+    const p = await runtime.tools.job_poll.execute({ jobId: badJob.jobId, waitMs: 500, sinceEvent });
+    sinceEvent = p.progress.latestEventSeq;
+    if (p.done) {
+      jobDone = p;
+      break;
+    }
+  }
+  assert.ok(jobDone);
+  assert.equal(jobDone.status, "ERROR");
+  assert.equal(jobDone.result.errorCode, "STRUCTURED_OUTPUT_MISSING");
+  assert.equal(jobDone.result.rawExitCode, 0);
+});
+
+test("v5 §4.3 P1：同一不存在新文件 diff 下，零 finding / 单 P0 / 混合 finding 的本地验证语义完全一致", async (t) => {
+  const { runtime, logDir } = makeRuntime();
+  t.after(async () => {
+    await runtime.shutdown();
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+
+  const missingFileDiff = [
+    "diff --git a/ghost/new-file.mjs b/ghost/new-file.mjs",
+    "new file mode 100644",
+    "--- /dev/null",
+    "+++ b/ghost/new-file.mjs",
+    "@@ -0,0 +1,2 @@",
+    "+export const a = 1;",
+  ].join("\n");
+
+  // 用例 1：零 finding（overallVerdict=approve，但 diff 文件本地不存在，绝不能返回 status=passed / pathsVerified=true）
+  const zeroFinding = await runtime.tools.review.execute({
+    goal: "[ZERO_FINDING_REVIEW] Review synthetic new-file diff",
+    diff: missingFileDiff,
+    cwd: ROOT,
+  });
+  assert.equal(zeroFinding.status, "SUCCESS");
+  assert.equal(zeroFinding.structuredOutput.overallVerdict, "approve");
+  assert.equal(zeroFinding.localVerification.status, "partial");
+  assert.equal(zeroFinding.localVerification.countsVerified, true);
+  assert.equal(zeroFinding.localVerification.pathsVerified, false);
+  assert.equal(zeroFinding.localVerification.pathVerificationState, "unverified");
+  assert.equal(zeroFinding.localVerification.findingFilesChecked, 0);
+  assert.equal(zeroFinding.localVerification.findingPathsVerified, null);
+  assert.equal(zeroFinding.localVerification.diffFilesCount, 1);
+  assert.equal(zeroFinding.localVerification.diffExistingFilesCount, 0);
+  assert.equal(zeroFinding.localVerification.diffMissingFilesCount, 1);
+  assert.equal(zeroFinding.localVerification.diffPathsVerified, false);
+  assert.equal(zeroFinding.localVerification.diffOnlyWithoutLocalFiles, true);
+  assert.deepEqual(zeroFinding.localVerification.verificationScope, ["counts"]);
+  assert.deepEqual(zeroFinding.localVerification.unverifiedScopes, ["paths"]);
+
+  // 用例 2：单 P0 finding 引用同一缺失 diff 文件
+  const singleFinding = await runtime.tools.review.execute({
+    goal: "Review synthetic new-file diff with findings",
+    diff: missingFileDiff,
+    cwd: ROOT,
+  });
+  assert.equal(singleFinding.localVerification.status, "partial");
+  assert.equal(singleFinding.localVerification.diffFilesCount, 1);
+  assert.equal(singleFinding.localVerification.diffExistingFilesCount, 0);
+  assert.equal(singleFinding.localVerification.diffMissingFilesCount, 1);
+  assert.equal(singleFinding.localVerification.diffOnlyWithoutLocalFiles, true);
+  assert.equal(singleFinding.localVerification.pathsVerified, false);
+
+  // 用例 3：多个混合 finding（既有真实文件 package.json 又有缺失文件 ghost/new-file.mjs）
+  const mixedFinding = await runtime.tools.review.execute({
+    goal: "[MIXED_FINDING_REVIEW] Mixed finding paths check",
+    diff: missingFileDiff,
+    cwd: ROOT,
+  });
+  assert.equal(mixedFinding.localVerification.status, "partial");
+  assert.equal(mixedFinding.localVerification.diffFilesCount, 1);
+  assert.equal(mixedFinding.localVerification.diffExistingFilesCount, 0);
+  assert.equal(mixedFinding.localVerification.diffMissingFilesCount, 1);
+  // 三种情况下 diffOnlyWithoutLocalFiles 必须完全一致（均为 true），不因 findings 含真实文件而改变
+  assert.equal(mixedFinding.localVerification.diffOnlyWithoutLocalFiles, true);
+  assert.equal(mixedFinding.localVerification.findingPathsVerified, false);
+  assert.equal(mixedFinding.localVerification.existingFilesCount, 1);
+  assert.equal(mixedFinding.localVerification.missingFilesCount, 1);
+});
+
+test("v5 §7 P2：并发统计恒等式（totalStarted === active + totalCompleted + totalFailed + totalCanceled）与分项口径", async (t) => {
+  const { runtime, logDir } = makeRuntime();
+  t.after(async () => {
+    await runtime.shutdown();
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+
+  // 1 次 run 成功
+  await runtime.tools.run.execute({ prompt: "count run" });
+  // 1 次 run 失败（[FAIL] 在 runAgyCommand 正常返回 exitCode=1，不抛错，属于 completed；制造一个 throws 的 AbortError）
+  const ac = new AbortController();
+  ac.abort(new Error("user aborted"));
+  await assert.rejects(() => runtime.tools.run.execute({ prompt: "aborted" }, { abort: ac.signal }));
+
+  // 1 次 session_open + 1 轮 session_send + close
+  const ses = await runtime.tools.session_open.execute({ initialPrompt: "hi" });
+  await runtime.tools.session_close.execute({ sessionId: ses.sessionId });
+
+  // 1 次 job 成功 + 1 次 job 取消
+  const j1 = await runtime.tools.job_start.execute({ prompt: "count job ok" });
+  let j1Since = 0;
+  for (let i = 0; i < 20; i += 1) {
+    const p = await runtime.tools.job_poll.execute({ jobId: j1.jobId, waitMs: 300, sinceEvent: j1Since });
+    j1Since = p.progress.latestEventSeq;
+    if (p.done) break;
+  }
+  const j2 = await runtime.tools.job_start.execute({ prompt: "[VERY_SLOW] cancel me" });
+  await runtime.tools.job_poll.execute({ jobId: j2.jobId, waitMs: 800, sinceEvent: 0 });
+  await runtime.tools.job_cancel.execute({ jobId: j2.jobId });
+
+  // 等待取消任务清理完毕
+  await runtime.jobManager.cancelAll();
+
+  const st = await runtime.tools.status.execute({});
+  const c = st.concurrency;
+  assert.equal(c.active, 0);
+  assert.equal(c.queued, 0);
+  assert.equal(c.accountingInvariantOk, true);
+  assert.equal(c.totalStarted, c.active + c.totalCompleted + c.totalFailed + c.totalCanceled);
+  assert.equal(c.byKind.run.completed, 1);
+  assert.equal(c.byKind.session.completed, 1);
+  assert.equal(c.byKind.job.completed, 1);
+  assert.equal(c.byKind.job.canceled, 1);
 });

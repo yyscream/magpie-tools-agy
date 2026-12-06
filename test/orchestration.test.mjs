@@ -549,3 +549,104 @@ test("资源隔离：maxActiveOrchestrations=1 防止并发多主控互相挤占
     /Maximum active orchestrations reached/i
   );
 });
+
+test("v5 §8 完整主控 Happy Path：只读探查 -> 限定路径写入 result.txt (18B LF无BOM) -> 独立只读字节核验 -> 独立审查 -> 归零", async (t) => {
+  const sandboxDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-v5-sandbox-"));
+  const { runtime, logDir } = makeRuntime();
+  t.after(async () => {
+    await runtime.shutdown();
+    fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    fs.rmSync(sandboxDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+
+  const targetFile = path.join(sandboxDir, "result.txt");
+
+  // 启动自动编排流程
+  const s1 = await runtime.tools.orch_start.execute({
+    goal: "[ORCH_V5_HAPPY_PATH] Create and byte-verify result.txt inside sandboxDir",
+    cwd: sandboxDir,
+    label: "v5-happy-path",
+    correlationId: "v5-8",
+    readOnly: false,
+    writableScope: [targetFile],
+    requireIndependentReview: true,
+  });
+  assert.equal(s1.state, "awaiting_executor");
+  assert.equal(s1.currentDirective.taskId, "task-001");
+  assert.equal(s1.currentDirective.permissions, "read-only");
+
+  // 1-2. 只读检查 result.txt 不存在，回传 absent
+  assert.equal(fs.existsSync(targetFile), false);
+  const s2 = await runtime.tools.orch_report.execute({
+    orchestrationId: s1.orchestrationId,
+    taskId: "task-001",
+    revision: 1,
+    status: "done",
+    summary: "result.txt is absent",
+    evidence: ["fs.existsSync(result.txt) === false"],
+    modifiedFiles: [],
+    scopeObserved: true,
+  });
+  assert.equal(s2.state, "awaiting_executor");
+  assert.equal(s2.currentDirective.taskId, "task-002");
+  assert.equal(s2.currentDirective.permissions, "write-scoped");
+
+  // 3-4. 在限定路径写入 'agy-controller-ok\n' (18 bytes, LF, 无 BOM)
+  fs.writeFileSync(targetFile, "agy-controller-ok\n", "utf8");
+  const s3 = await runtime.tools.orch_report.execute({
+    orchestrationId: s1.orchestrationId,
+    taskId: "task-002",
+    revision: 1,
+    status: "done",
+    summary: "Created result.txt with agy-controller-ok + LF",
+    evidence: ["Wrote 18 bytes to result.txt"],
+    artifacts: [targetFile],
+    modifiedFiles: ["result.txt"],
+    scopeObserved: true,
+  });
+  assert.equal(s3.state, "awaiting_executor");
+  assert.equal(s3.currentDirective.taskId, "task-003");
+  assert.equal(s3.currentDirective.permissions, "read-only");
+
+  // 5-6. 独立只读字节验证：18 字节、无 BOM、单个 LF、内容精确匹配
+  const rawBytes = fs.readFileSync(targetFile);
+  assert.equal(rawBytes.length, 18);
+  assert.equal(rawBytes[0] === 0xef && rawBytes[1] === 0xbb && rawBytes[2] === 0xbf, false);
+  assert.equal(rawBytes.toString("utf8"), "agy-controller-ok\n");
+
+  const s4 = await runtime.tools.orch_report.execute({
+    orchestrationId: s1.orchestrationId,
+    taskId: "task-003",
+    revision: 1,
+    status: "done",
+    summary: "Verified 18 bytes, no BOM, single LF, exact content match",
+    evidence: ["bytes=18, bom=false, lfCount=1"],
+    verification: ["byte-level check passed"],
+    modifiedFiles: [],
+    scopeObserved: true,
+  });
+  // 7. 主控宣布 done，因有写入触发独立审查门禁
+  assert.equal(s4.state, "awaiting_independent_review");
+
+  const s5 = await runtime.tools.orch_report.execute({
+    orchestrationId: s1.orchestrationId,
+    independentReview: {
+      reviewConversationId: "conv-v5-independent-review",
+      reviewModel: "gemini-4-neon-high",
+      verdict: "approve",
+      p0Count: 0,
+      p1Count: 0,
+      p2Count: 0,
+      verifiedByExecutor: true,
+      summary: "Independent review confirmed result.txt satisfies all byte assertions.",
+    },
+  });
+  // 8. 活跃资源归零
+  assert.equal(s5.state, "completed");
+  assert.equal(s5.sessionActive, false);
+  const finalStatus = await runtime.tools.status.execute({});
+  assert.equal(finalStatus.sessions.activeCount, 0);
+  assert.equal(finalStatus.jobs.activeCount, 0);
+  assert.equal(finalStatus.orchestration.activeCount, 0);
+  assert.equal(finalStatus.concurrency.accountingInvariantOk, true);
+});
