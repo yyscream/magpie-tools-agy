@@ -311,11 +311,11 @@ test("v6 §4 P1：统一时间预算（剩余预算不足跳过重试、预算�
   // 先通过一次轻量 status 预热 30s modelResolver 缓存，避免 CI 冷启动耗时波动
   await runtime.tools.status.execute({ cwd: ROOT });
 
-  // 1. 首轮耗时 ~900ms+，syncBudgetMs=1450ms 时 minRetryReserveMs=507ms，剩余 < 507ms 且距预算到期仍有足够缓冲，跳过重试
+  // 1. 首轮耗时 ~3200ms+，syncBudgetMs=4500ms 时 minRetryReserveMs=1575ms，期望区间 [2925ms, 4500ms) 宽裕留白防 CI 抖动
   const skippedRetry = await runtime.tools.plan.execute({
     task: "[SLOW_TRANSIENT_EMPTY] Do not risk outer timeout on retry",
     cwd: ROOT,
-    syncBudgetMs: 1450,
+    syncBudgetMs: 4500,
     correlationId: "v6-budget-skip",
   });
   assert.equal(skippedRetry.status, "ERROR");

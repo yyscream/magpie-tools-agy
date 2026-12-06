@@ -1107,11 +1107,11 @@ async function main() {
       prompt.includes("[DEGRADED FALLBACK MODE — NO INTERACTIVE TOOLS]");
 
     if (prompt.includes("[SLOW_SYNC_TIMEOUT]")) {
-      await sleep(2_500);
+      await sleep(4_000);
     }
 
     if (prompt.includes("[SLOW_TRANSIENT_EMPTY]")) {
-      await sleep(900);
+      await sleep(3_200);
     }
 
     if (
